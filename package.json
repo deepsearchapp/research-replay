@@ -1,0 +1,13 @@
+{
+  "name": "@deepsearchapp/research-replay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Record local evidence, rerun a calculation offline and trace changed answers back to their inputs.",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "bin": { "research-replay": "src/cli.js" },
+  "license": "MIT",
+  "repository": "github:deepsearchapp/research-replay",
+  "files": ["src", "examples", "SKILL.md", "art/cover.jpg"],
+  "scripts": { "test": "node --test --test-concurrency=1 test/*.test.js" }
+}

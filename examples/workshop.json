@@ -1,0 +1,18 @@
+{
+  "question": "Can 20 more people join Saturday's workshop?",
+  "citations": {
+    "room.json": { "origin": "Fictional venue seating plan", "date": "2026-05-01" },
+    "desk.json": { "origin": "Fictional morning booking export", "date": "2026-05-01" },
+    "notice.txt": { "origin": "Fictional visitor notice", "date": "2026-05-01" }
+  },
+  "steps": [
+    { "id": "capacity", "file": "room.json", "pointer": "/seats" },
+    { "id": "held", "file": "room.json", "pointer": "/crew" },
+    { "id": "booked", "file": "desk.json", "pointer": "/saturday/confirmed" },
+    { "id": "public", "op": "subtract", "inputs": ["capacity", "held"] },
+    { "id": "left", "op": "subtract", "inputs": ["public", "booked"] },
+    { "id": "fits", "op": "atLeast", "inputs": ["left"], "threshold": 20 },
+    { "id": "entrance", "file": "notice.txt", "quote": "Use the east door." }
+  ],
+  "answers": ["fits", "entrance"]
+}

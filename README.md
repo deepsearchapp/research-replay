@@ -1,0 +1,90 @@
+![Research Replay — a cream reel-to-reel recorder on blue](art/cover.jpg)
+
+# Research Replay
+
+**Can you still fit a group of 20?** An agent said yes this morning. Four more bookings came in. Which part of the answer changed?
+
+Research Replay saves a question, local source files and the steps you used to answer it in one portable JSON file. A reviewer can rerun the calculation offline, check an exact quote and see which inputs changed the result. No account, API key, network requests or dependencies.
+
+## Try it in a minute
+
+With Git and Node.js 22 or newer, run the fictional workshop example.
+
+```sh
+git clone --depth 1 --branch v1.0.0 https://github.com/deepsearchapp/research-replay.git
+cd research-replay
+node src/cli.js demo
+```
+
+The room seats 120. Four places go to the crew and 94 are booked. That leaves 22. Now save that answer, replay it without consulting the source folder and compare it with the afternoon files.
+
+```sh
+node src/cli.js record examples/workshop.json examples/morning morning.trail.json
+node src/cli.js replay morning.trail.json --json
+node src/cli.js compare morning.trail.json examples/afternoon
+```
+
+The last command deliberately exits **2** so a job can pause for review. Look for these lines.
+
+```text
+  booked = 94 → 98  [desk.json#/saturday/confirmed] changed
+  left = 22 → 18  [subtract(public, booked)] changed via booked
+* fits = true → false  [atLeast(left, 20)] changed via booked
+* entrance = "Use the east door."  [notice.txt:2] same
+```
+
+Only the booking count changed. The notice still gives the same directions. Try changing `crew` to 0 in a copy of the afternoon folder. The group now fits again. Look for `same-result` and both contributing inputs.
+
+## Record your own answer
+
+1. Put only the files you intend to share in a dedicated folder. Review every line. **The trail includes each referenced file in full**, even if you only select one field. Remove secrets, private data and material you cannot redistribute first.
+2. Write a recipe like [workshop.json](examples/workshop.json). A minimal one for a saved public GitHub repository response named `repo.json` looks like this.
+
+```json
+{
+  "question": "Which license does the repository list?",
+  "steps": [
+    { "id": "license", "file": "repo.json", "pointer": "/license/spdx_id" }
+  ],
+  "answers": ["license"]
+}
+```
+
+3. Run `node src/cli.js record recipe.json sources run.trail.json`. Choose a fresh filename on each run. Keep the printed SHA-256 separately in a trusted place.
+4. Give a reviewer the trail. Run `node src/cli.js replay run.trail.json --expect "$DIGEST"` with that saved digest. Replay checks embedded file hashes, reruns every step and checks the recorded results. Without `--expect`, someone could replace the whole trail consistently.
+5. To check another snapshot, put the same filenames in a new folder and run `node src/cli.js compare run.trail.json newer --expect "$DIGEST" --json`. Comparison leaves the trail untouched.
+
+## Recipe reference
+
+Steps run in order. Give each a unique ID of up to 48 ASCII letters, digits, hyphens or underscores starting with a letter. List one or more step IDs in `answers`. The terminal marks those with a star.
+
+| Step | Input | Result |
+| --- | --- | --- |
+| `file`, `pointer` | JSON Pointer, e.g. `/items/0/count`. Use `~1` for slash and `~0` for tilde. Empty selects the root. | One short string, boolean or safe integer |
+| `file`, `quote` | A unique whole line of text, including spaces and punctuation | Exact text and 1-based line number |
+| `op` of `add`, `subtract` or `multiply` | `inputs` with two earlier integer IDs, in order | Sum, first minus second, or product |
+| `op` of `atLeast` | One earlier integer ID in `inputs` and an integer `threshold` | Whether the value reaches the threshold |
+
+Optional `citations` maps every filename to an `origin` (label or URL) and capture `date` (YYYY-MM-DD). These are your notes about the original files. The CLI never opens a URL. See [agent instructions](SKILL.md).
+
+## Use in a pipeline
+
+Add `--json` to any of the four commands for a single JSON document. Reports include `version`, `question`, trail `sha256`, `sources`, ordered `steps`, `answers` and `review`. The demo calculates the morning report in memory. Record writes a separate self-contained trail. Treat both reports and trails as potentially sensitive.
+
+- **0** means success. For comparison all referenced file bytes matched.
+- **1** means bad arguments, invalid evidence at capture, a failed replay or an I/O error. Read the error from stderr.
+- **2** means comparison found changed or unavailable files. Read stdout. Even an edit outside a selected field triggers review.
+
+Compare each step's `before` and `value`. Status is `same`, `changed`, `moved` (quote line shifted), `same-result` (changed inputs with an equal result) or `unresolved`. An unresolved step has an `error` and no new value. Its dependents stop, while independent steps still run. The `roots` array lists changed or unavailable source step IDs in that branch.
+
+## Boundaries
+
+- Replay checks the procedure you supply. It cannot establish authenticity, completeness, meaning, units or the truth of a claim. It does not record hidden model reasoning, rerun searches or execute scripts.
+- Use trusted local folders. File names are flat lowercase ASCII names with digits, underscores or hyphens and a single .json, .txt or .md extension. Start with a letter or digit. No symlinked source files. Use UTF-8 without NULs or a JSON BOM. Up to 128 steps, 16 files, 256 KiB per file or recipe and 8 MiB per trail.
+- Use unique JSON keys (the last duplicate wins). Selected numbers must be integer literals within ±9,007,199,254,740,991. Convert money to integer minor units first. Text labels, quotes and selected strings are nonblank single lines of up to 1,024 UTF-16 units without controls or formatting characters.
+
+## Development
+
+Run `npm test` from the checkout. No install needed. The [GitHub release](https://github.com/deepsearchapp/research-replay/releases/tag/v1.0.0) includes an installable tarball, PNG and checksums. To install the downloaded tarball locally in an empty folder, run `npm install --offline --ignore-scripts --no-audit --no-fund ./deepsearchapp-research-replay-1.0.0.tgz` and then `./node_modules/.bin/research-replay demo`.
+
+Built by [DeepSearch](https://deepsearch.app), a public-information lookup and AI research tool. [MIT license](LICENSE). The cover uses an AI-generated recorder image. The DeepSearch name and logo remain their owner's marks.

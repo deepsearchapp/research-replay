@@ -1,0 +1,4 @@
+node_modules/
+*.tgz
+*.trail.json
+.DS_Store
