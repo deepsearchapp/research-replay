@@ -4,7 +4,7 @@ import { recipe, record, replay } from './trail.js';
 import { check } from './engine.js';
 
 const help = [
-  'Research Replay 1.2.0 · offline evidence trails',
+  'Research Replay 1.3.0 · offline evidence trails',
   '  research-replay demo',
   '  research-replay record RECIPE SOURCE_DIR NEW_TRAIL',
   '  research-replay record TRAIL SOURCE_DIR NEW_TRAIL [--date YYYY-MM-DD] [--expect SHA256]',
@@ -65,7 +65,7 @@ function main() {
   const command = args.shift();
   if (json) check(command && !command.startsWith('-'), 'Choose demo, record, replay, compare or recipe');
   if (!command || command === '--help' || command === '-h') return console.log(help);
-  if (command === '--version') return console.log('1.2.0');
+  if (command === '--version') return console.log('1.3.0');
   const option = (name, commands, pattern, message) => {
     const index = args.indexOf(name);
     if (index < 0) return;
