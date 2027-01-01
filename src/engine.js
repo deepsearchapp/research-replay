@@ -11,7 +11,15 @@ export function shape(obj, keys) {
 
 const label = s => typeof s === 'string' && s.isWellFormed() && s.trim() && s.length <= 1024 &&
   !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s);
-const selectable = v => Number.isSafeInteger(v) || typeof v === 'boolean' || label(v);
+// JavaScript keeps a decimal such as 19.99 as it is written. Refuse a number that it would round.
+export function number(text) {
+  const [, whole, part] = /^(-?\d+)(?:\.(\d*[1-9])?0*)?$/.exec(text) ?? [];
+  const value = Number(text);
+  const kept = part ? String(value) === whole + '.' + part : Number.isSafeInteger(value);
+  return whole && kept ? value || 0 : undefined;
+}
+const isNumber = v => typeof v === 'number' && number(String(v)) === v;
+const selectable = v => isNumber(v) || typeof v === 'boolean' || label(v);
 const isPointer = s => s === '' || (label(s) && s.startsWith('/') && !/~(?![01])/.test(s));
 const has = (v, key) => v !== null && typeof v === 'object' && Object.hasOwn(v, key) &&
   (!Array.isArray(v) || /^(0|[1-9]\d*)$/.test(key));
@@ -43,7 +51,7 @@ export function validate(recipe) {
       const compare = s.op === 'atLeast';
       shape(s, compare ? ['id', 'op', 'inputs', 'threshold'] : ['id', 'op', 'inputs']);
       check(['add', 'subtract', 'multiply', 'atLeast'].includes(s.op), 'Unknown operation');
-      if (compare) check(Number.isSafeInteger(s.threshold), 'Expected an integer threshold');
+      if (compare) check(isNumber(s.threshold), 'Expected a number as threshold');
       check(Array.isArray(s.inputs) && s.inputs.length === (compare ? 1 : 2)
         && s.inputs.every(x => ids.has(x)), 'Check prior inputs for ' + s.id);
     }
@@ -76,13 +84,7 @@ function quote(step, text) {
 
 function parse(text) {
   try {
-    return JSON.parse(text, (key, v, context) => {
-      // Reject rounded fractional or oversized inputs when selected.
-      if (typeof v === 'number' && (!Number.isSafeInteger(v) || !/^-?\d+$/.test(context.source))) {
-        return undefined;
-      }
-      return v === 0 ? 0 : v;
-    });
+    return JSON.parse(text, (key, v, context) => typeof v === 'number' ? number(context.source) : v);
   } catch {
     throw new Error('Invalid or too deeply nested JSON');
   }
@@ -118,9 +120,9 @@ function select(step, value, recorded) {
     recorded = has(recorded, key) ? recorded[key] : undefined;
   }
   check(followed, 'No list on the path has entries with a unique ' + step.follow);
-  check(selectable(value), 'Select a safe integer, boolean or short one-line string');
+  check(selectable(value), 'Select a number, boolean or short one-line string');
   const at = join(path);
-  return { value: value === 0 ? 0 : value, ...(at === step.pointer ? {} : { at }) };
+  return { value, ...(at === step.pointer ? {} : { at }) };
 }
 
 // Paths that tell the entries of a list apart in both copies. Keep those that recognize the most.
@@ -172,14 +174,24 @@ function displaced(step, value, recorded, known) {
   return entry && { ...entry, pointer: join(path), ...(selectable(value) ? { value } : {}) };
 }
 
+// 19.9 becomes 1990 with two decimal places.
+function digits(x, places) {
+  const [whole, part = ''] = String(x).split('.');
+  return BigInt(whole + part.padEnd(places, '0'));
+}
+
 function calculate(step, rows) {
   const args = step.inputs.map(x => rows.get(x).value);
-  check(args.every(Number.isSafeInteger), 'Arithmetic requires safe integers');
-  const [a, b] = args;
-  if (step.op === 'atLeast') return { value: a >= step.threshold };
-  const value = step.op === 'add' ? a + b : step.op === 'subtract' ? a - b : a * b;
-  check(Number.isSafeInteger(value), 'Integer overflow');
-  return { value: value === 0 ? 0 : value };
+  check(args.every(isNumber), 'Arithmetic requires numbers');
+  if (step.op === 'atLeast') return { value: args[0] >= step.threshold };
+  // Calculate with whole numbers, because 0.1 + 0.2 is not exactly 0.3 in JavaScript.
+  const most = Math.max(...args.map(x => String(x).split('.')[1]?.length ?? 0));
+  const [a, b] = args.map(x => digits(x, most));
+  const result = step.op === 'add' ? a + b : step.op === 'subtract' ? a - b : a * b;
+  const places = step.op === 'multiply' ? 2 * most : most;
+  const value = Number(result + 'e-' + places);
+  check(isNumber(value) && digits(value, places) === result, 'Arithmetic overflow: too many digits');
+  return { value: value || 0 };
 }
 
 export function evaluate(recipe, sources, recorded = sources) {

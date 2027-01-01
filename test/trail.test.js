@@ -291,6 +291,42 @@ test('no rounding, string arithmetic or coercion of null to zero', t => {
   }
 });
 
+test('decimals are read as written and calculated exactly', t => {
+  const { dir, file, spec, path } = setup(t);
+  const read = id => ({ id, file: 'shop.json', pointer: '/' + id });
+  write(spec, { question: 'Is the order large enough?', answers: ['enough'], steps: [read('ticket'), read('people'), read('fee'),
+    { id: 'tickets', op: 'multiply', inputs: ['ticket', 'people'] }, { id: 'total', op: 'add', inputs: ['tickets', 'fee'] },
+    { id: 'less', op: 'subtract', inputs: ['fee', 'ticket'] }, { id: 'enough', op: 'atLeast', inputs: ['tickets'], threshold: 59.7 }] });
+  writeFileSync(file('shop.json'), '{"ticket":19.90,"people":3.0,"fee":0.15}');
+  const original = record(spec, dir, path);
+  // Plain JavaScript gives 59.699999999999996 for the tickets, which is not enough.
+  assert.deepEqual(original.steps.map(s => s.value), [19.9, 3, 0.15, 59.7, 59.85, -19.75, true]);
+  assert.deepEqual(replay(path), original);
+  assert.match(cli('replay', path).stdout, /enough = true {2}\[atLeast\(tickets, 59\.7\)\]/);
+  writeFileSync(file('shop.json'), '{"ticket":19.9,"people":2.5,"fee":0.150}');
+  const newer = replay(path, undefined, dir);
+  assert.deepEqual(['ticket', 'people', 'fee', 'total'].map(id => step(newer, id).status), ['same', 'changed', 'same', 'changed']);
+  assert.equal(step(newer, 'total').value, 49.9);
+});
+
+test('a number is kept exactly or refused', t => {
+  const { dir, file, spec } = setup(t);
+  const steps = [{ id: 'n', file: 'list.json', pointer: '/0' }, { id: 'square', op: 'multiply', inputs: ['n', 'n'] }];
+  const ask = (token, answer = 'n') => {
+    write(spec, { question: 'q', answers: [answer], steps: answer === 'n' ? steps.slice(0, 1) : steps });
+    writeFileSync(file('list.json'), '[' + token + ']');
+    return step(record(spec, dir), answer).value;
+  };
+  for (const [token, value] of [['-0.50', -0.5], ['100.0', 100], ['-0.0', 0], ['0.000001', 0.000001], ['1234567890.12345', 1234567890.12345],
+    ['0.30000000000000004', 0.30000000000000004], ['9007199254740991.0', Number.MAX_SAFE_INTEGER]]) assert.equal(ask(token), value, token);
+  for (const token of ['0.12345678901234567', '12345678901234.5678', '9007199254740992.0', '0.0000001', '1.5e0', '0.' + '0'.repeat(200000) + '1'])
+    assert.throws(() => ask(token), /unsupported number/, token.slice(0, 30));
+  assert.equal(ask('1.1', 'square'), 1.21);
+  assert.throws(() => ask('1.23456789012345', 'square'), /square: Arithmetic overflow/);
+  for (const threshold of ['19.99', 1e21, NaN])
+    assert.throws(() => validate({ question: 'q', answers: ['n'], steps: [steps[0], { id: 'many', op: 'atLeast', inputs: ['n'], threshold }] }), /threshold/);
+});
+
 test('overflow stops capture and negative zero round-trips', t => {
   const { file, dir, spec, path } = setup(t);
   const r = json(example);
