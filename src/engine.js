@@ -11,6 +11,13 @@ export function shape(obj, keys) {
 
 const label = s => typeof s === 'string' && s.isWellFormed() && s.trim() && s.length <= 1024 &&
   !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s);
+const selectable = v => Number.isSafeInteger(v) || typeof v === 'boolean' || label(v);
+const isPointer = s => s === '' || (label(s) && s.startsWith('/') && !/~(?![01])/.test(s));
+const has = (v, key) => v !== null && typeof v === 'object' && Object.hasOwn(v, key) &&
+  (!Array.isArray(v) || /^(0|[1-9]\d*)$/.test(key));
+const keys = pointer => pointer.split('/').slice(1)
+  .map(part => part.replaceAll('~1', '/').replaceAll('~0', '~'));
+const join = path => path.map(key => '/' + key.replaceAll('~', '~0').replaceAll('/', '~1')).join('');
 
 export function validate(recipe) {
   const cited = recipe && Object.hasOwn(recipe, 'citations');
@@ -23,15 +30,14 @@ export function validate(recipe) {
     check(typeof s?.id === 'string' && /^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(s.id)
       && !ids.has(s.id), 'Invalid or duplicate step ID');
     if (Object.hasOwn(s, 'file')) {
-      const pointer = Object.hasOwn(s, 'pointer');
-      shape(s, ['id', 'file', pointer ? 'pointer' : 'quote']);
+      const pointer = Object.hasOwn(s, 'pointer'), follows = pointer && Object.hasOwn(s, 'follow');
+      shape(s, ['id', 'file', pointer ? 'pointer' : 'quote', ...(follows ? ['follow'] : [])]);
       check(typeof s.file === 'string' && /^[a-z0-9][a-z0-9_-]{0,80}\.(json|txt|md)$/.test(s.file)
         && !/^(con|prn|aux|nul|com\d|lpt\d)\./.test(s.file), 'Unsafe source name for ' + s.id);
       files.add(s.file);
       if (pointer) {
-        check(typeof s.pointer === 'string' && (s.pointer === '' ||
-          (label(s.pointer) && s.pointer.startsWith('/') && !/~(?![01])/.test(s.pointer))),
-        'Invalid JSON Pointer for ' + s.id);
+        check(isPointer(s.pointer) && (!follows || (s.follow && isPointer(s.follow))),
+          'Invalid JSON Pointer for ' + s.id);
       } else check(label(s.quote), 'Expected a single line to quote');
     } else {
       const compare = s.op === 'atLeast';
@@ -60,37 +66,110 @@ export function validate(recipe) {
   return [...files];
 }
 
-function extract(step, text, cache) {
-  if ('quote' in step) {
-    const lines = text.split(/\r\n?|\n/);
-    const index = lines.indexOf(step.quote);
-    check(index >= 0, 'Quote missing');
-    check(index === lines.lastIndexOf(step.quote), 'Quote appears on several lines');
-    return { value: step.quote, line: index + 1 };
+function quote(step, text) {
+  const lines = text.split(/\r\n?|\n/);
+  const index = lines.indexOf(step.quote);
+  check(index >= 0, 'Quote missing');
+  check(index === lines.lastIndexOf(step.quote), 'Quote appears on several lines');
+  return { value: step.quote, line: index + 1 };
+}
+
+function parse(text) {
+  try {
+    return JSON.parse(text, (key, v, context) => {
+      // Reject rounded fractional or oversized inputs when selected.
+      if (typeof v === 'number' && (!Number.isSafeInteger(v) || !/^-?\d+$/.test(context.source))) {
+        return undefined;
+      }
+      return v === 0 ? 0 : v;
+    });
+  } catch {
+    throw new Error('Invalid or too deeply nested JSON');
   }
-  if (!cache.has(step.file)) {
-    try {
-      cache.set(step.file, JSON.parse(text, (key, v, context) => {
-        // Reject rounded fractional or oversized inputs when selected.
-        if (typeof v === 'number' && (!Number.isSafeInteger(v) || !/^-?\d+$/.test(context.source))) {
-          return undefined;
-        }
-        return v === 0 ? 0 : v;
+}
+
+// Entries of a list are told apart by a whole number or a short text inside them.
+function name(entry, path) {
+  for (const key of path) entry = has(entry, key) ? entry[key] : undefined;
+  return Number.isSafeInteger(entry) || label(entry) ? entry : undefined;
+}
+
+// The position of the recorded entry in this copy of the list, if the step follows it.
+function follow(step, list, recorded, key) {
+  if (step.follow === undefined || !Array.isArray(recorded)) return;
+  const inside = keys(step.follow), wanted = name(recorded[key], inside);
+  const places = entries => entries.flatMap((x, i) => name(x, inside) === wanted ? [i] : []);
+  if (wanted === undefined || places(recorded).length !== 1) return;
+  const found = Array.isArray(list) ? places(list) : [];
+  check(found.length === 1, (found.length ? 'Several entries' : 'Entry missing') + ': ' +
+    step.follow + ' ' + JSON.stringify(wanted));
+  return String(found[0]);
+}
+
+function select(step, value, recorded) {
+  const path = [];
+  let followed = step.follow === undefined;
+  for (const key of keys(step.pointer)) {
+    const place = follow(step, value, recorded, key), index = place ?? key;
+    followed ||= place !== undefined;
+    check(has(value, index), 'Missing path or unsupported number');
+    path.push(index);
+    value = value[index];
+    recorded = has(recorded, key) ? recorded[key] : undefined;
+  }
+  check(followed, 'No list on the path has entries with a unique ' + step.follow);
+  check(selectable(value), 'Select a safe integer, boolean or short one-line string');
+  const at = join(path);
+  return { value: value === 0 ? 0 : value, ...(at === step.pointer ? {} : { at }) };
+}
+
+// Paths that tell the entries of a list apart in both copies. Keep those that recognize the most.
+function identifiers(before, after) {
+  const entry = x => x !== null && typeof x === 'object';
+  if (![...before, ...after].every(entry)) return [];
+  let most = 1, best = [];
+  const paths = Object.entries(before[0]).flatMap(([key, x]) =>
+    entry(x) && !Array.isArray(x) ? Object.keys(x).map(inner => [key, inner]) : [[key]]);
+  for (const path of paths.filter(path => label(join(path)))) {
+    const [old, now] = [before, after].map(list =>
+      new Set(list.map(x => name(x, path)).filter(x => x !== undefined)));
+    if (old.size < before.length || now.size < after.length) continue;
+    // A number that only counts the positions says nothing about the entry.
+    const [first] = old;
+    if ([old, now].every(all => [...all].every((x, i) => x === first + i))) continue;
+    const shared = old.intersection(now).size;
+    if (shared > most) [most, best] = [shared, []];
+    if (shared === most) best.push(path);
+  }
+  return best;
+}
+
+// A pointer reads a position. Find the recorded entry if another one has taken its place.
+function displaced(step, value, recorded, known) {
+  const path = [];
+  let entry;
+  for (const key of keys(step.pointer)) {
+    let index = follow(step, value, recorded, key) ?? key;
+    if (index === key && Array.isArray(recorded) && Array.isArray(value)) {
+      if (known.get(recorded)?.value !== value)
+        known.set(recorded, { value, by: identifiers(recorded, value) });
+      const { by } = known.get(recorded);
+      const places = new Set(by.map(inside => {
+        const wanted = name(recorded[key], inside);
+        return value.findIndex(x => name(x, inside) === wanted);
       }));
-    } catch {
-      throw new Error('Invalid or too deeply nested JSON');
+      const [place] = places;
+      if (places.size === 1 && place !== Number(key)) {
+        entry ??= { by: join(by[0]), is: name(recorded[key], by[0]) };
+        if (place < 0) return { ...entry, pointer: null };
+        index = String(place);
+      }
     }
+    path.push(index);
+    value = has(value, index) ? value[index] : undefined;
+    recorded = recorded[key];
   }
-  let value = cache.get(step.file);
-  for (const part of step.pointer.split('/').slice(1)) {
-    const key = part.replaceAll('~1', '/').replaceAll('~0', '~');
-    check(value !== null && typeof value === 'object' && Object.hasOwn(value, key) &&
-      (!Array.isArray(value) || /^(0|[1-9]\d*)$/.test(key)), 'Missing path or unsupported number');
-    value = value[key];
-  }
-  check(Number.isSafeInteger(value) || typeof value === 'boolean' || label(value),
-    'Select a safe integer, boolean or short one-line string');
-  return { value: value === 0 ? 0 : value };
+  return entry && { ...entry, pointer: join(path), ...(selectable(value) ? { value } : {}) };
 }
 
 function calculate(step, rows) {
@@ -103,22 +182,31 @@ function calculate(step, rows) {
   return { value: value === 0 ? 0 : value };
 }
 
-export function evaluate(recipe, sources) {
-  const rows = new Map(), cache = new Map();
+export function evaluate(recipe, sources, recorded = sources) {
+  const rows = new Map(), cache = new Map(), known = new Map();
+  const json = ({ text }) => {
+    if (!cache.has(text)) cache.set(text, parse(text));
+    return cache.get(text);
+  };
   for (const step of recipe.steps) {
     const blocked = step.inputs?.filter(id => rows.get(id).error);
-    let result;
+    let result, entry;
     try {
       check(!blocked?.length, 'Blocked by ' + blocked?.join(', '));
       if (step.file) {
         const src = sources.get(step.file);
         check(!src.error, src.error);
-        result = extract(step, src.text, cache);
+        if ('quote' in step) result = quote(step, src.text);
+        else {
+          const [now, then] = [src, recorded.get(step.file)].map(json);
+          if (now !== then) entry = displaced(step, now, then, known);
+          result = select(step, now, then);
+        }
       } else result = calculate(step, rows);
     } catch (e) {
       result = { error: e.message };
     }
-    rows.set(step.id, { ...step, ...result });
+    rows.set(step.id, { ...step, ...result, ...(entry && { entry }) });
   }
   return [...rows.values()];
 }
@@ -129,11 +217,11 @@ export function compare(original, current) {
   return current.map((row, i) => {
     const old = original[i];
     const changed = row.value !== old.value;
-    const roots = row.file ? (changed ? [row.id] : []) :
+    const roots = row.file ? (changed || row.entry ? [row.id] : []) :
       [...new Set(row.inputs.flatMap(id => causes.get(id)))];
     causes.set(row.id, roots);
-    const status = row.error ? 'unresolved' : changed ? 'changed' : roots.length ? 'same-result' :
-      row.line !== old.line ? 'moved' : 'same';
+    const status = row.error ? 'unresolved' : row.entry ? 'other-entry' : changed ? 'changed' :
+      roots.length ? 'same-result' : row.line !== old.line || row.at ? 'moved' : 'same';
     return { ...row, before: old.value, beforeLine: old.line, status, roots };
   });
 }

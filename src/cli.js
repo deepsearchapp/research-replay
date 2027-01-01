@@ -20,7 +20,7 @@ function render(report) {
     if (f.changed) lines.push((f.error ? 'Unavailable ' : 'Changed ') + f.file);
   }
   for (const s of report.steps) {
-    const location = s.file ? s.file + (s.line ? ':' + s.line : '#' + (s.pointer ?? '')) :
+    const location = s.file ? s.file + (s.line ? ':' + s.line : '#' + (s.at ?? s.pointer ?? '')) :
       s.op + '(' + [...s.inputs, ...(s.op === 'atLeast' ? [s.threshold] : [])].join(', ') + ')';
     const prefix = report.answers.includes(s.id) ? '* ' : '  ';
     const before = s.status && s.status !== 'same' ? JSON.stringify(s.before) + ' → ' : '';
@@ -28,8 +28,16 @@ function render(report) {
     const cause = s.roots?.length && !s.file ? ' via ' + s.roots.join(', ') : '';
     lines.push(prefix + s.id + ' = ' + before + value + '  [' + location + ']' +
       (s.status ? ' ' + s.status + cause : ''));
+    if (s.entry) {
+      const { by, is, pointer, value: now } = s.entry;
+      lines.push('    The recorded entry (' + by + ' ' + JSON.stringify(is) + ') is ' +
+        (pointer === null ? 'no longer in the list' : 'now at ' + pointer) +
+        (now === undefined ? '' : ' with ' + JSON.stringify(now)));
+    }
   }
-  lines.push('', '* answer' + (report.review ? ' · review changed sources' : ''));
+  const others = report.steps.filter(s => s.entry).length;
+  lines.push('', '* answer' + (report.review ? ' · review changed sources' : '') +
+    (others ? ' · ' + others + (others === 1 ? ' step reads' : ' steps read') + ' another list entry' : ''));
   return lines.join('\n');
 }
 

@@ -101,6 +101,95 @@ test('quotes move, disappear or become ambiguous', t => {
   }
 });
 
+// Records steps on one list and compares them with a newer copy of it.
+function lists(t, before, after, steps) {
+  const { dir, file, path, spec } = setup(t);
+  write(file('list.json'), before);
+  write(spec, { question: 'How many?', answers: [steps.at(-1).id],
+    steps: steps.map(s => s.pointer ? { file: 'list.json', ...s } : s) });
+  record(spec, dir, path);
+  write(file('list.json'), after);
+  return { path, dir, report: replay(path, undefined, dir) };
+}
+const outages = (...rows) => ({ open: rows.map(([id, people, cause = 'storm']) => ({ id, people, cause })) });
+
+test('a pointer that reads another list entry says where the recorded one went', t => {
+  const { path, dir, report } = lists(t, outages(['a', 94], ['b', 7], ['c', 5]), outages(['x', 12], ['a', 98], ['c', 6]), [
+    { id: 'first', pointer: '/open/0/people' }, { id: 'cause', pointer: '/open/0/cause' },
+    { id: 'second', pointer: '/open/1/people' }, { id: 'third', pointer: '/open/2/people' },
+    { id: 'total', op: 'add', inputs: ['first', 'second'] }, { id: 'many', op: 'atLeast', inputs: ['total'], threshold: 50 }]);
+  const first = step(report, 'first');
+  assert.deepEqual([first.status, first.before, first.value], ['other-entry', 94, 12]);
+  assert.deepEqual(first.entry, { by: '/id', is: 'a', pointer: '/open/1/people', value: 98 });
+  // The same value can belong to another entry.
+  assert.equal(step(report, 'cause').value, 'storm');
+  assert.equal(step(report, 'cause').status, 'other-entry');
+  assert.deepEqual(step(report, 'second').entry, { by: '/id', is: 'b', pointer: null });
+  assert.equal(step(report, 'third').status, 'changed');
+  assert.equal(step(report, 'third').entry, undefined);
+  assert.deepEqual(step(report, 'many').roots, ['first', 'second']);
+  const text = cli('compare', path, dir).stdout;
+  assert.match(text, /\(\/id "a"\) is now at \/open\/1\/people with 98\n/);
+  assert.match(text, /\(\/id "b"\) is no longer in the list\n/);
+  assert.match(text, /3 steps read another list entry/);
+});
+
+test('a shorter list still tells where the recorded entry is', t => {
+  const { report } = lists(t, outages(['a', 1], ['b', 2]), outages(['b', 3]), [{ id: 'last', pointer: '/open/1/people' }]);
+  assert.equal(step(report, 'last').status, 'unresolved');
+  assert.equal(step(report, 'last').entry.value, 3);
+});
+
+test('positions stay the only guide when nothing else tells the entries apart', t => {
+  const people = [{ id: 'p', pointer: '/1/people' }];
+  for (const [before, after, why] of [
+    [[{ people: 1 }, { people: 2 }], [{ people: 3 }, { people: 4 }], 'no value in common'],
+    [[{ rank: 1, people: 5 }, { rank: 2, people: 6 }], [{ rank: 1, people: 8 }, { rank: 2, people: 9 }], 'a position number'],
+    [[{ id: 7, people: 5 }, { id: 7, people: 6 }], [{ id: 7, people: 8 }, { id: 7, people: 9 }], 'repeated names'],
+    [[{ id: 7, people: 5 }, { id: 8, people: 9 }], [{ id: 8, people: 5 }, { id: 7, people: 9 }], 'fields that disagree']
+  ]) assert.equal(step(lists(t, before, after, people).report, 'p').entry, undefined, why);
+});
+
+test('follow reads the recorded entry wherever it is', t => {
+  const steps = id => [{ id: 'n', pointer: '/open/0/people', follow: '/id' }, { id: 'cause', pointer: '/open/0/cause', follow: '/id' },
+    { id: 'double', op: 'add', inputs: ['n', 'n'] }];
+  const { path, dir, report } = lists(t, outages(['a', 94], ['b', 7]), outages(['x', 12], ['a', 98]), steps());
+  assert.deepEqual([step(report, 'n').status, step(report, 'n').value, step(report, 'n').at], ['changed', 98, '/open/1/people']);
+  assert.deepEqual([step(report, 'cause').status, step(report, 'cause').at], ['moved', '/open/1/cause']);
+  assert.equal(step(report, 'double').value, 196);
+  assert.match(cli('compare', path, dir).stdout, /list\.json#\/open\/1\/people\] changed/);
+  for (const [after, error] of [[outages(['x', 94]), /Entry missing: \/id "a"/], [outages(['a', 1], ['a', 2]), /Several entries/],
+    [{}, /Entry missing/]]) {
+    const n = step(lists(t, outages(['a', 94], ['b', 7]), after, steps()).report, 'n');
+    assert.equal(n.status, 'unresolved');
+    assert.match(n.error, error);
+  }
+});
+
+test('entries can be named by a nested field, and lists can sit inside lists', t => {
+  const areas = (...rows) => rows.map(([id, ...rooms]) => ({ properties: { id }, rooms: rooms.map(([name, seats]) => ({ name, seats })) }));
+  const before = areas([1, ['hall', 10], ['bar', 20]], [2, ['attic', 30]]);
+  const after = areas([2, ['attic', 30]], [1, ['bar', 21], ['hall', 10]]);
+  const pointer = '/0/rooms/1/seats';
+  const { report } = lists(t, before, after, [{ id: 'seen', pointer }, { id: 'followed', pointer, follow: '/properties/id' }]);
+  assert.deepEqual(step(report, 'seen').entry, { by: '/properties/id', is: 1, pointer: '/1/rooms/0/seats', value: 21 });
+  // The step follows the area. Its room has moved as well, so the report says so.
+  assert.equal(step(report, 'followed').at, '/1/rooms/1/seats');
+  assert.deepEqual(step(report, 'followed').entry, { by: '/name', is: 'bar', pointer: '/1/rooms/0/seats', value: 21 });
+});
+
+test('follow needs a unique value and only works with a pointer', t => {
+  const { dir, file, spec } = setup(t);
+  write(file('list.json'), outages(['a', 1], ['a', 2]));
+  const one = extra => ({ question: 'q', answers: ['n'], steps: [{ id: 'n', file: 'list.json', ...extra }] });
+  for (const [extra, error] of [[{ pointer: '/open/0/people', follow: '/id' }, /unique \/id/],
+    [{ pointer: '/open/0/people', follow: '/name' }, /unique \/name/], [{ pointer: '/open/0/people', follow: 'id' }, /JSON Pointer/],
+    [{ pointer: '/open/0/people', follow: '' }, /JSON Pointer/], [{ quote: 'text', follow: '/id' }, /exactly/]]) {
+    write(spec, one(extra));
+    assert.throws(() => record(spec, dir), error);
+  }
+});
+
 test('corrupt embedded text is detected', t => {
   const { path, trail } = setup(t);
   trail();

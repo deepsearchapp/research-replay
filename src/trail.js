@@ -59,8 +59,8 @@ function load(names, dir) {
   });
 }
 
-function run(recipe, sources) {
-  return evaluate(recipe, new Map(sources.map(s => [s.file, s])));
+function run(recipe, ...copies) {
+  return evaluate(recipe, ...copies.map(sources => new Map(sources.map(s => [s.file, s]))));
 }
 
 function complete(steps) {
@@ -76,7 +76,7 @@ function report(data, digest, current) {
     const next = current[i];
     return { ...source, current: next.sha256, error: next.error, changed: sha256 !== next.sha256 };
   });
-  const results = current ? compare(steps, run(recipe, current)) : steps;
+  const results = current ? compare(steps, run(recipe, current, sources)) : steps;
   return {
     version: 1, question: recipe.question, sha256: digest,
     sources: inputs, steps: results, answers: recipe.answers,
