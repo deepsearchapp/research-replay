@@ -11,7 +11,7 @@ Research Replay saves a question, local source files and the steps you used to a
 With Git and Node.js 22 or newer, run the fictional workshop example.
 
 ```sh
-git clone --depth 1 --branch v1.0.0 https://github.com/deepsearchapp/research-replay.git
+git clone --depth 1 --branch v1.1.0 https://github.com/deepsearchapp/research-replay.git
 cd research-replay
 node src/cli.js demo
 ```
@@ -97,6 +97,6 @@ In JSON, `entry` has the identifying field in `by` and `is`, the new `pointer` (
 
 ## Development
 
-Run `npm test` from the checkout. No install needed. The [GitHub release](https://github.com/deepsearchapp/research-replay/releases/tag/v1.0.0) includes an installable tarball, PNG and checksums. To install the downloaded tarball locally in an empty folder, run `npm install --offline --ignore-scripts --no-audit --no-fund ./deepsearchapp-research-replay-1.0.0.tgz` and then `./node_modules/.bin/research-replay demo`.
+Run `npm test` from the checkout. No install needed. The [GitHub release](https://github.com/deepsearchapp/research-replay/releases/tag/v1.1.0) includes an installable tarball, PNG and checksums. To install the downloaded tarball locally in an empty folder, run `npm install --offline --ignore-scripts --no-audit --no-fund ./deepsearchapp-research-replay-1.1.0.tgz` and then `./node_modules/.bin/research-replay demo`.
 
 Built by [DeepSearch](https://deepsearch.app), a public-information lookup and AI research tool. [MIT license](LICENSE). The cover uses an AI-generated recorder image. The DeepSearch name and logo remain their owner's marks.
