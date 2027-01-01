@@ -1,6 +1,6 @@
 {
   "name": "@deepsearchapp/research-replay",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "description": "Record local evidence, rerun a calculation offline and trace changed answers back to their inputs.",
   "type": "module",
