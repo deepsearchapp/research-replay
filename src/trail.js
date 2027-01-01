@@ -134,6 +134,13 @@ export function record(path, dir, output, { expected, date } = {}) {
   return report(data, hash(bytes));
 }
 
+// The recipe of a trail, to change the procedure. With a folder, it fits the files in there.
+export function recipe(path, dir, { expected, date } = {}) {
+  check(dir !== undefined || date === undefined, 'Use --date only with a source directory');
+  const { data, names } = open(read(path, TRAIL), path, expected);
+  return dir === undefined ? data.recipe : renew(data, load(names, dir), date);
+}
+
 function open(bytes, path, expected) {
   const digest = hash(bytes);
   if (expected !== undefined) check(digest === expected, 'Trail SHA-256 differs from expected value');
