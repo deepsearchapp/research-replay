@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { join } from 'node:path';
-import { record, replay } from './trail.js';
+import { recipe, record, replay } from './trail.js';
 import { check } from './engine.js';
 
 const help = [
@@ -10,8 +10,10 @@ const help = [
   '  research-replay record TRAIL SOURCE_DIR NEW_TRAIL [--date YYYY-MM-DD] [--expect SHA256]',
   '  research-replay replay TRAIL [--expect SHA256]',
   '  research-replay compare TRAIL SOURCE_DIR [--expect SHA256]',
+  '  research-replay recipe TRAIL [SOURCE_DIR] [--date YYYY-MM-DD] [--expect SHA256]',
   'Add --json to any command. Compare exits 2 for any changed or missing file.',
-  'Record embeds complete source files. Review the recipe and use a dedicated folder.'
+  'Record embeds complete source files. Review the recipe and use a dedicated folder.',
+  'Recipe prints the recipe of a trail to change it. With a folder, it fits those files.'
 ].join('\n');
 
 // Changed values can be any text, unlike the values of steps.
@@ -61,7 +63,7 @@ const json = args.includes('--json');
 function main() {
   if (json) args.splice(args.indexOf('--json'), 1);
   const command = args.shift();
-  if (json) check(command && !command.startsWith('-'), 'Choose demo, record, replay or compare');
+  if (json) check(command && !command.startsWith('-'), 'Choose demo, record, replay, compare or recipe');
   if (!command || command === '--help' || command === '-h') return console.log(help);
   if (command === '--version') return console.log('1.2.0');
   const option = (name, commands, pattern, message) => {
@@ -71,12 +73,14 @@ function main() {
     check(commands.includes(command) && pattern.test(value ?? ''), message);
     return value;
   };
-  const expected = option('--expect', ['record', 'replay', 'compare'], /^[a-f0-9]{64}$/,
-    'Use --expect with a lowercase SHA-256 on replay, compare or record');
-  const date = option('--date', ['record'], /^\d{4}-\d{2}-\d{2}$/, 'Use --date with YYYY-MM-DD on record');
-  const counts = new Map([['demo', 0], ['record', 3], ['replay', 1], ['compare', 2]]);
-  check(counts.get(command) === args.length && args.every(x => x && !x.startsWith('-')),
+  const expected = option('--expect', ['record', 'replay', 'compare', 'recipe'], /^[a-f0-9]{64}$/,
+    'Use --expect with a lowercase SHA-256 on replay, compare, record or recipe');
+  const date = option('--date', ['record', 'recipe'], /^\d{4}-\d{2}-\d{2}$/,
+    'Use --date with YYYY-MM-DD on record or recipe');
+  const counts = new Map([['demo', [0]], ['record', [3]], ['replay', [1]], ['compare', [2]], ['recipe', [1, 2]]]);
+  check(counts.get(command)?.includes(args.length) && args.every(x => x && !x.startsWith('-')),
     'Check arguments with --help');
+  if (command === 'recipe') return console.log(JSON.stringify(recipe(args[0], args[1], { expected, date }), null, 2));
   let result;
   if (command === 'demo') {
     const root = join(import.meta.dirname, '../examples');

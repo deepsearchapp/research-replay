@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { record, replay } from '../src/trail.js';
+import { recipe, record, replay } from '../src/trail.js';
 import { validate } from '../src/engine.js';
 
 const example = 'examples/workshop.json', morning = 'examples/morning';
@@ -244,6 +244,39 @@ test('a trail records the same procedure for newer files', t => {
   write(file('list.json'), outages(['x', 13]));
   assert.throws(() => record(next, dir, next + '.2', { date }), /^Error: one: Entry missing: \/id "a"$/);
   assert.equal(existsSync(next + '.2'), false);
+});
+
+test('a trail gives its recipe back, so that the procedure can change', t => {
+  const { dir, file, spec, path } = setup(t), next = path + '.next', date = '2026-06-01';
+  const original = { question: 'What do 40 boxes cost?', citations: { 'shop.json': { origin: 'Fictional price list', date: '2026-05-01' } },
+    steps: [{ id: 'price', file: 'shop.json', pointer: '/items/1/price', follow: '/id' }, { id: 'goods', op: 'multiply', inputs: ['price', 40] }],
+    answers: ['goods'] };
+  const shop = (...items) => write(file('shop.json'), { items: items.map(([id, price, minimum]) => ({ id, price, minimum })) });
+  write(spec, original);
+  shop(['a', 1], ['b', 2.09]);
+  const { sha256 } = record(spec, dir, path);
+  assert.deepEqual(recipe(path), original);
+  assert.deepEqual(recipe(path, dir), original);
+
+  // The entry has another place in the new list, which also has a minimum order now.
+  shop(['b', 2.19, 50], ['a', 1]);
+  assert.throws(() => recipe(path, dir), /--date/);
+  assert.throws(() => recipe(path, undefined, { date }), /--date only with a source directory/);
+  const printed = cli('recipe', path, dir, '--date', date, '--expect', sha256);
+  assert.equal(printed.status, 0, printed.stderr);
+  const changed = JSON.parse(printed.stdout);
+  assert.equal(changed.steps[0].pointer, '/items/0/price');
+  assert.equal(changed.citations['shop.json'].date, date);
+  changed.steps.splice(1, 1, { id: 'minimum', file: 'shop.json', pointer: '/items/0/minimum', follow: '/id' },
+    { id: 'enough', op: 'atLeast', inputs: [40, 'minimum'] }, { id: 'boxes', op: 'choose', inputs: ['enough', 40, 'minimum'] },
+    { id: 'goods', op: 'multiply', inputs: ['price', 'boxes'] });
+  write(spec, changed);
+  assert.equal(step(record(spec, dir, next), 'goods').value, 109.5);
+
+  shop(['a', 1]);
+  assert.equal(cli('recipe', path, dir, '--date', date).stderr, 'Error: price: Entry missing: /id "b"\n');
+  assert.equal(cli('recipe', path, '--expect', '0'.repeat(64)).status, 1);
+  assert.deepEqual(JSON.parse(cli('recipe', path, '--json').stdout), original);
 });
 
 test('compare lists everything that changed in a JSON file', t => {

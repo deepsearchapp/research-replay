@@ -59,6 +59,7 @@ Only the booking count changed. The notice still gives the same directions. Try 
 4. Give a reviewer the trail. Run `node src/cli.js replay run.trail.json --expect "$DIGEST"` with that saved digest. Replay checks embedded file hashes, reruns every step and checks the recorded results. Without `--expect`, someone could replace the whole trail consistently.
 5. To check another snapshot, put the same filenames in a new folder and run `node src/cli.js compare run.trail.json newer --expect "$DIGEST" --json`. Comparison leaves the trail untouched.
 6. To start from the newer files next time, run `node src/cli.js record run.trail.json newer next.trail.json --date 2026-06-01`. This records the same procedure for them. Steps with `follow` stay with their entry, and the others read the same position as before. Changed files get this capture date in `citations`. Don't record the old recipe again instead, because its pointers still name the old position of a followed entry.
+7. To change the procedure, for example to add a minimum order that a supplier has introduced, run `node src/cli.js recipe run.trail.json newer --date 2026-06-01 > next.json`. It prints the recipe of the trail with pointers and dates that fit the newer files. Edit it and record it as a new trail. Without the folder you get the recipe as it was recorded.
 
 ## Recipe reference
 
@@ -86,7 +87,7 @@ Optional `citations` maps every filename to an `origin` (label or URL) and captu
 
 ## Use in a pipeline
 
-Add `--json` to any of the four commands for a single JSON document. Reports include `version`, `question`, trail `sha256`, `sources`, ordered `steps`, `answers` and `review`. The demo calculates the morning report in memory. Record writes a separate self-contained trail. Treat both reports and trails as potentially sensitive.
+Add `--json` to `demo`, `record`, `replay` or `compare` for a single JSON document. `recipe` always prints JSON. Reports include `version`, `question`, trail `sha256`, `sources`, ordered `steps`, `answers` and `review`. The demo calculates the morning report in memory. Record writes a separate self-contained trail. Treat both reports and trails as potentially sensitive.
 
 - **0** means success. For comparison all referenced file bytes matched.
 - **1** means bad arguments, invalid evidence at capture, a failed replay or an I/O error. Read the error from stderr.
