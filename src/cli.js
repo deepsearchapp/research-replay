@@ -7,21 +7,36 @@ const help = [
   'Research Replay 1.1.1 · offline evidence trails',
   '  research-replay demo',
   '  research-replay record RECIPE SOURCE_DIR NEW_TRAIL',
+  '  research-replay record TRAIL SOURCE_DIR NEW_TRAIL [--date YYYY-MM-DD] [--expect SHA256]',
   '  research-replay replay TRAIL [--expect SHA256]',
   '  research-replay compare TRAIL SOURCE_DIR [--expect SHA256]',
   'Add --json to any command. Compare exits 2 for any changed or missing file.',
   'Record embeds complete source files. Review the recipe and use a dedicated folder.'
 ].join('\n');
 
+// Changed values can be any text, unlike the values of steps.
+const printable = s => s.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, c => '\\u{' + c.codePointAt(0).toString(16) + '}');
+const text = value => printable(JSON.stringify(value));
+
 function render(report) {
   const lines = [report.question, 'Trail SHA-256 ' + report.sha256, ''];
   for (const f of report.sources) {
     if (f.citation) lines.push(f.file + ' · recorded ' + f.citation.date + ' · ' + f.citation.origin);
-    if (f.changed) lines.push((f.error ? 'Unavailable ' : 'Changed ') + f.file);
+    if (f.changed) lines.push((f.error ? 'Unavailable ' : 'Changed ') + f.file +
+      (f.changes?.length === 0 ? ' (same content, written differently)' : ''));
+    for (const c of f.changes ?? []) {
+      const where = c.line ? 'line ' + c.line : c.pointer || 'the whole file';
+      const entry = c.entry ? ' (' + c.entry.by + ' ' + text(c.entry.is) + ')' : '';
+      const values = c.kind === 'reordered' ? 'other order' :
+        [c.before, c.value].filter(x => x !== undefined).map(text).join(' → ');
+      lines.push('    ' + ({ added: '+', removed: '-' }[c.kind] ?? '~') + ' ' + printable(where) + entry + (values && '  ' + values));
+    }
+    if (f.moreChanges) lines.push('    … and ' + f.moreChanges + ' more');
   }
+  if (report.review) lines.push('');
   for (const s of report.steps) {
     const location = s.file ? s.file + (s.line ? ':' + s.line : '#' + (s.at ?? s.pointer ?? '')) :
-      s.op + '(' + [...s.inputs, ...(s.op === 'atLeast' ? [s.threshold] : [])].join(', ') + ')';
+      s.op + '(' + [...s.inputs, s.threshold ?? []].flat().join(', ') + ')';
     const prefix = report.answers.includes(s.id) ? '* ' : '  ';
     const before = s.status && s.status !== 'same' ? JSON.stringify(s.before) + ' → ' : '';
     const value = s.error ? '?' + ' ' + s.error : JSON.stringify(s.value);
@@ -49,13 +64,16 @@ function main() {
   if (json) check(command && !command.startsWith('-'), 'Choose demo, record, replay or compare');
   if (!command || command === '--help' || command === '-h') return console.log(help);
   if (command === '--version') return console.log('1.1.1');
-  const index = args.indexOf('--expect');
-  let expected;
-  if (index >= 0) {
-    expected = args.splice(index, 2)[1];
-    check(['replay', 'compare'].includes(command) && /^[a-f0-9]{64}$/.test(expected ?? ''),
-      'Use --expect with a lowercase SHA-256 on replay or compare');
-  }
+  const option = (name, commands, pattern, message) => {
+    const index = args.indexOf(name);
+    if (index < 0) return;
+    const value = args.splice(index, 2)[1];
+    check(commands.includes(command) && pattern.test(value ?? ''), message);
+    return value;
+  };
+  const expected = option('--expect', ['record', 'replay', 'compare'], /^[a-f0-9]{64}$/,
+    'Use --expect with a lowercase SHA-256 on replay, compare or record');
+  const date = option('--date', ['record'], /^\d{4}-\d{2}-\d{2}$/, 'Use --date with YYYY-MM-DD on record');
   const counts = new Map([['demo', 0], ['record', 3], ['replay', 1], ['compare', 2]]);
   check(counts.get(command) === args.length && args.every(x => x && !x.startsWith('-')),
     'Check arguments with --help');
@@ -63,7 +81,7 @@ function main() {
   if (command === 'demo') {
     const root = join(import.meta.dirname, '../examples');
     result = record(join(root, 'workshop.json'), join(root, 'morning'));
-  } else if (command === 'record') result = record(...args);
+  } else if (command === 'record') result = record(...args, { expected, date });
   else result = replay(args[0], expected, args[1]);
   console.log(json ? JSON.stringify(result, null, 2) : render(result));
   if (result.review) process.exitCode = 2;

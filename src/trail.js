@@ -2,9 +2,9 @@ import { openSync, readSync, closeSync, constants, fstatSync, lstatSync, writeFi
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { check, compare, evaluate, number, shape, unmarked, validate } from './engine.js';
+import { check, compare, differences, evaluate, number, shape, unmarked, validate } from './engine.js';
 
-const FILE = 256 * 1024, TRAIL = 8 * 1024 * 1024, ENCODING = 'not UTF-8 text. Save it again as UTF-8.';
+const FILE = 256 * 1024, TRAIL = 8 * 1024 * 1024, MOST = 50, ENCODING = 'not UTF-8 text. Save it again as UTF-8.';
 const hash = text => createHash('sha256').update(text).digest('hex');
 
 function read(path, limit, name = path) {
@@ -73,13 +73,19 @@ function complete(steps) {
   if (bad) throw new Error(bad.id + ': ' + bad.error);
 }
 
+// The first changes in a file. None means that the same content is written differently.
+function changes(source, next) {
+  const all = differences(source, next);
+  return { changes: all.slice(0, MOST), ...(all.length > MOST && { moreChanges: all.length - MOST }) };
+}
+
 function report(data, digest, current) {
   const { recipe, sources, steps } = data;
-  const inputs = sources.map(({ file, sha256 }, i) => {
-    const source = { file, sha256, citation: recipe.citations?.[file] };
-    if (!current) return source;
-    const next = current[i];
-    return { ...source, current: next.sha256, error: next.error, changed: sha256 !== next.sha256 };
+  const inputs = sources.map((source, i) => {
+    const { file, sha256 } = source, known = { file, sha256, citation: recipe.citations?.[file] };
+    if (!current) return known;
+    const next = current[i], changed = sha256 !== next.sha256;
+    return { ...known, current: next.sha256, error: next.error, changed, ...(changed && !next.error && changes(source, next)) };
   });
   const results = current ? compare(steps, run(recipe, current, sources)) : steps;
   return {
@@ -89,9 +95,30 @@ function report(data, digest, current) {
   };
 }
 
-export function record(recipePath, dir, output) {
-  const recipe = parse(read(recipePath, FILE), recipePath);
+// The recipe of a trail for newer files. A step that follows an entry now points to where the entry is.
+function renew({ recipe, sources: recorded }, sources, date) {
+  const steps = run(recipe, sources, recorded);
+  complete(steps);
+  const next = { ...recipe, steps: recipe.steps.map((s, i) => ({ ...s, ...(steps[i].at && { pointer: steps[i].at }) })) };
+  const edited = recorded.filter((s, i) => s.sha256 !== sources[i].sha256).map(s => s.file);
+  if (recipe.citations && edited.length) {
+    check(date, 'Add --date YYYY-MM-DD, the day you saved the changed files');
+    const dated = Object.entries(recipe.citations).map(([file, c]) => [file, edited.includes(file) ? { ...c, date } : c]);
+    next.citations = Object.fromEntries(dated);
+  }
+  validate(next);
+  return next;
+}
+
+// Starts with a recipe, or with a trail to record the same procedure for newer files.
+export function record(path, dir, output, { expected, date } = {}) {
+  const text = read(path, TRAIL), trail = /^\s*\{\s*"version"/.test(text);
+  check(trail || (expected ?? date) === undefined, 'Use --expect and --date only to record from a trail');
+  check(trail || Buffer.byteLength(text) <= FILE, 'Cannot read ' + path + ': more than 256 KiB of UTF-8 text');
+  const old = trail && open(text, path, expected).data;
+  let recipe = old ? old.recipe : parse(text, path);
   const sources = load(validate(recipe), dir);
+  if (old) recipe = renew(old, sources, date);
   const steps = run(recipe, sources);
   complete(steps);
   const data = { version: 1, recipe, sources, steps };
@@ -107,8 +134,7 @@ export function record(recipePath, dir, output) {
   return report(data, hash(bytes));
 }
 
-export function replay(path, expected, dir) {
-  const bytes = read(path, TRAIL);
+function open(bytes, path, expected) {
   const digest = hash(bytes);
   if (expected !== undefined) check(digest === expected, 'Trail SHA-256 differs from expected value');
   const data = parse(bytes, path, true);
@@ -125,5 +151,10 @@ export function replay(path, expected, dir) {
   const steps = run(data.recipe, data.sources);
   complete(steps);
   check(isDeepStrictEqual(data.steps, steps), 'Recorded steps differ from replay');
+  return { data, digest, names };
+}
+
+export function replay(path, expected, dir) {
+  const { data, digest, names } = open(read(path, TRAIL), path, expected);
   return report(data, digest, dir === undefined ? undefined : load(names, dir));
 }

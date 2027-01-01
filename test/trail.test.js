@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, symlinkSync, statSync, cpSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, symlinkSync, statSync, cpSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -189,6 +189,112 @@ test('follow needs a unique value and only works with a pointer', t => {
     write(spec, one(extra));
     assert.throws(() => record(spec, dir), error);
   }
+});
+
+test('steps calculate with plain numbers and choose between two values', t => {
+  const { dir, file, spec, path } = setup(t);
+  const ask = (...steps) => write(spec, { question: 'What do 4 boxes cost?', answers: [steps.at(-1).id],
+    steps: [...['price', 'flat', 'freeFrom'].map(id => ({ id, file: 'shop.json', pointer: '/' + id })), ...steps] });
+  ask({ id: 'goods', op: 'multiply', inputs: ['price', 4] }, { id: 'free', op: 'atLeast', inputs: ['goods', 'freeFrom'] },
+    { id: 'shipping', op: 'choose', inputs: ['free', 0, 'flat'] }, { id: 'total', op: 'add', inputs: ['goods', 'shipping'] });
+  write(file('shop.json'), { price: 13.9, flat: 6.9, freeFrom: 60 });
+  const original = record(spec, dir, path);
+  assert.equal(step(original, 'total').value, 62.5);
+  assert.deepEqual(replay(path), original);
+  write(file('shop.json'), { price: 15.9, flat: 6.9, freeFrom: 60 });
+  assert.match(cli('compare', path, dir).stdout, /shipping = 6\.9 → 0 {2}\[choose\(free, 0, flat\)\] changed via price\n.* = 62\.5 → 63\.6 /);
+  for (const [extra, error] of [
+    [{ op: 'add', inputs: [4, 5] }, /two earlier steps, or one of them and a number as inputs/],
+    [{ op: 'multiply', inputs: ['price', '4'] }, /two earlier steps/],
+    [{ op: 'atLeast', inputs: ['price'] }, /two earlier steps/],
+    [{ op: 'atLeast', inputs: ['price', 10], threshold: 10 }, /the ID of one earlier step as inputs/],
+    [{ op: 'choose', inputs: [1, 'price', 2] }, /an earlier true or false, then a value for each/],
+    [{ op: 'choose', inputs: ['price', 1, 2] }, /^x: The first input of choose must be true or false$/]
+  ]) {
+    ask({ id: 'x', ...extra });
+    assert.throws(() => record(spec, dir), { message: error });
+  }
+});
+
+test('a trail records the same procedure for newer files', t => {
+  const { dir, file, spec, path } = setup(t), next = path + '.next', date = '2026-06-01';
+  const citation = { origin: 'Fictional outage map', date: '2026-05-01' };
+  write(spec, { question: 'How many people are affected?', citations: { 'list.json': citation, 'notice.txt': citation }, answers: ['one', 'newest'],
+    steps: [{ id: 'one', file: 'list.json', pointer: '/open/0/people', follow: '/id' },
+      { id: 'newest', file: 'list.json', pointer: '/open/0/people' }, { id: 'entrance', file: 'notice.txt', quote: 'Use the east door.' }] });
+  write(file('list.json'), outages(['a', 94], ['b', 7]));
+  const { sha256 } = record(spec, dir, path);
+  assert.throws(() => record(spec, dir, next, { date }), /only to record from a trail/);
+  // Nothing has changed yet, so the capture dates stay.
+  assert.deepEqual(record(path, dir).sources, replay(path).sources);
+
+  write(file('list.json'), outages(['x', 12], ['b', 8], ['a', 98]));
+  assert.throws(() => record(path, dir, next), /--date/);
+  assert.equal(cli('record', path, dir, next, '--date', '2026-06-31').status, 1);
+  assert.throws(() => record(path, dir, next, { date, expected: '0'.repeat(64) }), /SHA-256/);
+  const made = cli('record', path, dir, next, '--date', date, '--expect', sha256, '--json');
+  assert.equal(made.status, 0, made.stderr);
+  const report = JSON.parse(made.stdout);
+  assert.deepEqual(['one', 'newest'].map(id => step(report, id).value), [98, 12]);
+  assert.deepEqual(report.sources.map(s => s.citation.date), [date, '2026-05-01']);
+  assert.deepEqual(replay(next), report);
+
+  write(file('list.json'), outages(['a', 99], ['x', 13]));
+  assert.deepEqual(['one', 'newest'].map(id => step(replay(next, undefined, dir), id).value), [99, 99]);
+  write(file('list.json'), outages(['x', 13]));
+  assert.throws(() => record(next, dir, next + '.2', { date }), /^Error: one: Entry missing: \/id "a"$/);
+  assert.equal(existsSync(next + '.2'), false);
+});
+
+test('compare lists everything that changed in a JSON file', t => {
+  const changes = (before, after) => lists(t, { n: 1, is: before }, { n: 1, is: after }, [{ id: 'n', pointer: '/n' }]).report.sources[0].changes;
+  const entry = is => ({ entry: { by: '/id', is } });
+  const a = { id: 'a', seats: 1 }, b = { id: 'b', seats: 1 }, c = { id: 'c', seats: 1 };
+  for (const [before, after, expected, why] of [
+    [{ open: true, old: null }, { open: 'yes', more: [1] }, [{ kind: 'changed', pointer: '/is/open', before: true, value: 'yes' },
+      { kind: 'removed', pointer: '/is/old', before: null }, { kind: 'added', pointer: '/is/more', value: [1] }], 'fields'],
+    [[a, b], [c, { ...b, seats: 2 }], [{ kind: 'removed', pointer: '/is/0', before: a, ...entry('a') },
+      { kind: 'changed', pointer: '/is/1/seats', before: 1, value: 2, ...entry('b') }, { kind: 'added', pointer: '/is/0', value: c, ...entry('c') }], 'entries with a name'],
+    [[a, b], [c], [{ kind: 'removed', pointer: '/is/0', before: a, ...entry('a') }, { kind: 'removed', pointer: '/is/1', before: b, ...entry('b') },
+      { kind: 'added', pointer: '/is/0', value: c, ...entry('c') }], 'other entries only'],
+    [[a], [b], [{ kind: 'changed', pointer: '/is/0/id', before: 'a', value: 'b' }], 'a single entry with another name'],
+    [[a, b, c], [c, a], [{ kind: 'reordered', pointer: '/is' }, { kind: 'removed', pointer: '/is/1', before: b, ...entry('b') }], 'another order'],
+    [['x', 'y', 'x'], ['w', 'x', 'y', 'x'], [{ kind: 'added', pointer: '/is/0', value: 'w' }], 'a plain list with a new entry'],
+    [[10, 20, 30], [10, 25, 30], [{ kind: 'changed', pointer: '/is/1', before: 20, value: 25 }], 'a plain list with another value'],
+    [[12.5, 48.1], [48.1, 12.5], [{ kind: 'reordered', pointer: '/is' }], 'swapped numbers'],
+    [[{ x: 1, y: [2] }, { x: 1 }], [{ x: 1 }, { y: [2], x: 1 }, { x: 1 }], [{ kind: 'reordered', pointer: '/is' }, { kind: 'added', pointer: '/is/2', value: { x: 1 } }], 'equal entries'],
+    [{ a: 1, b: 2 }, { b: 2, a: 1 }, [], 'another order of fields']
+  ]) assert.deepEqual(changes(before, after), expected, why);
+  const text = 'word '.repeat(100);
+  const [{ before, value }] = changes(text + 'old' + text, text + 'new' + text);
+  assert.deepEqual([before.slice(0, 1), before.slice(41, 44), value.slice(41, 44), value.length], ['…', 'old', 'new', 202]);
+  assert.deepEqual(changes([a], [a, { ...b, text }]), [{ kind: 'added', pointer: '/is/1', ...entry('b') }]);
+});
+
+test('compare lists the changed lines of other files and of broken JSON', t => {
+  const { dir, file, path, trail } = setup(t);
+  const changes = (name, text) => (writeFileSync(file(name), text), replay(path, undefined, dir).sources.find(s => s.file === name).changes);
+  writeFileSync(file('notice.txt'), 'Bring\nUse the east door.\n\nBring\n');
+  trail();
+  assert.deepEqual(changes('notice.txt', '\ufeffBring\r\n\r\n\r\nUse the east door.\r\nBring'), []);
+  assert.deepEqual(changes('notice.txt', 'Bring\nUse the east door.'), [{ kind: 'removed', line: 4, before: 'Bring' }]);
+  assert.deepEqual(changes('notice.txt', 'Bring\n\nUse the west door.\nBring\nThanks'),
+    [{ kind: 'changed', line: 3, before: 'Use the east door.', value: 'Use the west door.' }, { kind: 'added', line: 5, value: 'Thanks' }]);
+  writeFileSync(file('notice.txt'), 'Use the east door.');
+  assert.deepEqual(changes('room.json', '{"seats": 120, "crew": }').map(c => [c.kind, c.line]).at(0), ['changed', 1]);
+  assert.match(step(replay(path, undefined, dir), 'held').error, /invalid/);
+});
+
+test('the changes are readable, limited and safe to print', t => {
+  const rows = Array.from({ length: 60 }, (_, i) => ['a' + i, i]);
+  const { path, dir, report } = lists(t, outages(...rows), outages(...rows.map(([id, people]) => [id, people + 1, '\x1b[2J\x9b2J'])),
+    [{ id: 'n', pointer: '/open/0/people' }]);
+  assert.equal(report.sources[0].changes.length, 50);
+  assert.equal(report.sources[0].moreChanges, 70);
+  const { stdout } = cli('compare', path, dir);
+  assert.match(stdout, /^Changed list\.json\n {4}~ \/open\/0\/people \(\/id "a0"\) {2}0 → 1\n/m);
+  assert.match(stdout, /\n {4}… and 70 more\n\n\* n = 0 → 1 /);
+  assert.doesNotMatch(stdout, /[^\P{Cc}\n]/u);
 });
 
 test('corrupt embedded text is detected', t => {
