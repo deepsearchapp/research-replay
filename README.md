@@ -61,6 +61,7 @@ Steps run in order. Give each a unique ID of up to 48 ASCII letters, digits, hyp
 | Step | Input | Result |
 | --- | --- | --- |
 | `file`, `pointer` | JSON Pointer, e.g. `/items/0/count`. Use `~1` for slash and `~0` for tilde. Empty selects the root. | One short string, boolean or safe integer |
+| `file`, `pointer`, `follow` | The same, for one entry of a list. `follow` is a JSON Pointer inside the entry, e.g. `/id`, to a short text or integer that no other entry has. | The value of that entry, wherever it is when you compare |
 | `file`, `quote` | A unique whole line of text, including spaces and punctuation | Exact text and 1-based line number |
 | `op` of `add`, `subtract` or `multiply` | `inputs` with two earlier integer IDs, in order | Sum, first minus second, or product |
 | `op` of `atLeast` | One earlier integer ID in `inputs` and an integer `threshold` | Whether the value reaches the threshold |
@@ -75,12 +76,22 @@ Add `--json` to any of the four commands for a single JSON document. Reports inc
 - **1** means bad arguments, invalid evidence at capture, a failed replay or an I/O error. Read the error from stderr.
 - **2** means comparison found changed or unavailable files. Read stdout. Even an edit outside a selected field triggers review.
 
-Compare each step's `before` and `value`. Status is `same`, `changed`, `moved` (quote line shifted), `same-result` (changed inputs with an equal result) or `unresolved`. An unresolved step has an `error` and no new value. Its dependents stop, while independent steps still run. The `roots` array lists changed or unavailable source step IDs in that branch.
+Compare each step's `before` and `value`. Status is `same`, `changed`, `moved` (the same quote on another line, or the same value of an entry that changed places), `other-entry`, `same-result` (changed inputs with an equal result) or `unresolved`. An unresolved step has an `error` and no new value. Its dependents stop, while independent steps still run. The `roots` array lists changed or unavailable source step IDs in that branch.
+
+A pointer such as `/items/0/count` reads a position in a list, for example the newest item. When the list has changed and another entry is there now, the status is `other-entry`, and `entry` tells you about the recorded one.
+
+```text
+  customers = 94 → 12  [outages.json#/open/0/people] other-entry
+    The recorded entry (/id "INC-71") is now at /open/3/people with 98
+```
+
+In JSON, `entry` has the identifying field in `by` and `is`, the new `pointer` (`null` if the entry is gone) and the `value` there. Steps that use the result still calculate with the value at the recorded position. To stay with one entry, add `"follow": "/id"` to the step. If the entry has moved, `at` holds its new pointer. If it is gone, the step is `unresolved`.
 
 ## Boundaries
 
 - Replay checks the procedure you supply. It cannot establish authenticity, completeness, meaning, units or the truth of a claim. It does not record hidden model reasoning, rerun searches or execute scripts.
 - Use trusted local folders. File names are flat lowercase ASCII names with digits, underscores or hyphens and a single .json, .txt or .md extension. Start with a letter or digit. No symlinked source files. Use UTF-8 without NULs or a JSON BOM. Up to 128 steps, 16 files, 256 KiB per file or recipe and 8 MiB per trail.
+- Without `follow`, a comparison recognizes list entries by an integer or short text that is different in every entry of both copies. Lists without one are compared by position alone.
 - Use unique JSON keys (the last duplicate wins). Selected numbers must be integer literals within ±9,007,199,254,740,991. Convert money to integer minor units first. Text labels, quotes and selected strings are nonblank single lines of up to 1,024 UTF-16 units without controls or formatting characters.
 
 ## Development
