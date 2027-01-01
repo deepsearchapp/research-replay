@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync, symlinkSync, statSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { record, replay } from '../src/trail.js';
 import { validate } from '../src/engine.js';
 
@@ -338,4 +339,41 @@ test('overflow stops capture and negative zero round-trips', t => {
   write(file('room.json'), { seats: -1, crew: 0 });
   const result = record(spec, dir, path);
   assert.deepEqual(replay(path), result);
+});
+
+test('a mistake in the recipe or a source is named', t => {
+  const { dir, file, spec, path } = setup(t);
+  const desk = readFileSync(file('desk.json'));
+  const source = (bytes, message) => [() => bytes ? writeFileSync(file('desk.json'), bytes) : rmSync(file('desk.json')), message];
+  const mistakes = [
+    source(undefined, /^booked: Cannot read desk\.json: not found$/),
+    source(Buffer.from('\ufeff' + desk, 'utf16le'), /^booked: Cannot read desk\.json: not UTF-8 text/),
+    source(Buffer.alloc(262145, 65), /^booked: Cannot read desk\.json: more than 256 KiB/),
+    source('{"saturday": {"confirmed": 94,}}', /^booked: desk\.json has invalid .* \(line 1 column 31\)$/),
+    [r => { r.steps[2].pointer = '/saturday/confirmd'; }, /^booked: Nothing at \/saturday\/confirmd/],
+    [r => { r.steps[6].quote = 'the east door'; }, /^entrance: Quote the whole line 2$/],
+    [r => { r.steps[2].note = ''; }, /fields in booked: id, file, pointer$/],
+    [r => { r.steps[3].op = 'sum'; }, /^Use add, .* in public$/],
+    [r => { r.steps[3].inputs = ['capacity', 'hold']; }, /^public needs the IDs of two earlier steps/],
+    [r => JSON.stringify(r).replace('"threshold":20', '"threshold":2e1'), /recipe\.json: 2e1 has an exponent/],
+    [r => JSON.stringify(r).replace('"inputs"', '\x1b[2J\n'), /^[^\p{Cc}]*recipe\.json: [^\p{Cc}]*$/u]
+  ];
+  for (const [change, message] of mistakes) {
+    const recipe = json(example), text = change(recipe);
+    writeFileSync(spec, typeof text === 'string' ? text : JSON.stringify(recipe));
+    assert.throws(() => record(spec, dir, path), { message });
+    writeFileSync(file('desk.json'), desk);
+  }
+});
+
+test('a byte order mark does not get in the way of JSON, quotes or the recipe', t => {
+  const { dir, file, spec, path } = setup(t);
+  writeFileSync(file('desk.json'), '\ufeff' + readFileSync(file('desk.json'), 'utf8'));
+  writeFileSync(file('notice.txt'), '\ufeffUse the east door.');
+  writeFileSync(spec, '\ufeff' + readFileSync(example, 'utf8'));
+  const report = record(spec, dir, path);
+  assert.equal(step(report, 'fits').value, true);
+  assert.equal(step(report, 'entrance').line, 1);
+  assert.equal(report.sources[1].sha256, createHash('sha256').update(readFileSync(file('desk.json'))).digest('hex'));
+  assert.deepEqual(replay(path), report);
 });

@@ -3,11 +3,14 @@ export function check(ok, message) {
   if (!ok) throw new Error(message);
 }
 
-export function shape(obj, keys) {
+export function shape(obj, keys, place = '') {
   check(obj && typeof obj === 'object' && !Array.isArray(obj) &&
     Object.keys(obj).length === keys.length && keys.every(k => Object.hasOwn(obj, k)),
-    'Expected exactly these fields: ' + keys.join(', '));
+    'Expected exactly these fields' + place + ': ' + keys.join(', '));
 }
+
+// Some programs start a file with an invisible byte order mark.
+export const unmarked = text => text.replace(/^\ufeff/, '');
 
 const label = s => typeof s === 'string' && s.isWellFormed() && s.trim() && s.length <= 1024 &&
   !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s);
@@ -39,7 +42,7 @@ export function validate(recipe) {
       && !ids.has(s.id), 'Invalid or duplicate step ID');
     if (Object.hasOwn(s, 'file')) {
       const pointer = Object.hasOwn(s, 'pointer'), follows = pointer && Object.hasOwn(s, 'follow');
-      shape(s, ['id', 'file', pointer ? 'pointer' : 'quote', ...(follows ? ['follow'] : [])]);
+      shape(s, ['id', 'file', pointer ? 'pointer' : 'quote', ...(follows ? ['follow'] : [])], ' in ' + s.id);
       check(typeof s.file === 'string' && /^[a-z0-9][a-z0-9_-]{0,80}\.(json|txt|md)$/.test(s.file)
         && !/^(con|prn|aux|nul|com\d|lpt\d)\./.test(s.file), 'Unsafe source name for ' + s.id);
       files.add(s.file);
@@ -49,11 +52,13 @@ export function validate(recipe) {
       } else check(label(s.quote), 'Expected a single line to quote');
     } else {
       const compare = s.op === 'atLeast';
-      shape(s, compare ? ['id', 'op', 'inputs', 'threshold'] : ['id', 'op', 'inputs']);
-      check(['add', 'subtract', 'multiply', 'atLeast'].includes(s.op), 'Unknown operation');
+      shape(s, compare ? ['id', 'op', 'inputs', 'threshold'] : ['id', 'op', 'inputs'], ' in ' + s.id);
+      check(['add', 'subtract', 'multiply', 'atLeast'].includes(s.op),
+        'Use add, subtract, multiply or atLeast in ' + s.id);
       if (compare) check(isNumber(s.threshold), 'Expected a number as threshold');
       check(Array.isArray(s.inputs) && s.inputs.length === (compare ? 1 : 2)
-        && s.inputs.every(x => ids.has(x)), 'Check prior inputs for ' + s.id);
+        && s.inputs.every(x => ids.has(x)),
+      s.id + ' needs ' + (compare ? 'the ID of one earlier step' : 'the IDs of two earlier steps') + ' as inputs');
     }
     ids.add(s.id);
   }
@@ -61,10 +66,10 @@ export function validate(recipe) {
   check(Array.isArray(answers) && answers.length && new Set(answers).size === answers.length
     && answers.every(x => ids.has(x)), 'Expected unique answer IDs from the recipe');
   if (cited) {
-    shape(recipe.citations, [...files]);
+    shape(recipe.citations, [...files], ' in citations');
     for (const file of files) {
       const { origin, date } = recipe.citations[file] ?? {};
-      shape(recipe.citations[file], ['origin', 'date']);
+      shape(recipe.citations[file], ['origin', 'date'], ' in the citation of ' + file);
       check(label(origin), 'Expected a short source description');
       check(typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) &&
         Number.isFinite(Date.parse(date)) && new Date(date).toISOString().startsWith(date),
@@ -75,18 +80,20 @@ export function validate(recipe) {
 }
 
 function quote(step, text) {
-  const lines = text.split(/\r\n?|\n/);
+  const lines = unmarked(text).split(/\r\n?|\n/);
   const index = lines.indexOf(step.quote);
-  check(index >= 0, 'Quote missing');
+  const part = lines.findIndex(line => line.includes(step.quote));
+  check(index >= 0, part < 0 ? 'Quote missing' : 'Quote the whole line ' + (part + 1));
   check(index === lines.lastIndexOf(step.quote), 'Quote appears on several lines');
   return { value: step.quote, line: index + 1 };
 }
 
-function parse(text) {
+function parse({ file, text }) {
   try {
-    return JSON.parse(text, (key, v, context) => typeof v === 'number' ? number(context.source) : v);
-  } catch {
-    throw new Error('Invalid or too deeply nested JSON');
+    return JSON.parse(unmarked(text), (key, v, context) => typeof v === 'number' ? number(context.source) : v);
+  } catch (e) {
+    const place = / \(line \d+ column \d+\)$/.exec(e.message)?.[0] ?? '';
+    throw new Error(file + ' has invalid or too deeply nested JSON' + place);
   }
 }
 
@@ -114,8 +121,8 @@ function select(step, value, recorded) {
   for (const key of keys(step.pointer)) {
     const place = follow(step, value, recorded, key), index = place ?? key;
     followed ||= place !== undefined;
-    check(has(value, index), 'Missing path or unsupported number');
     path.push(index);
+    check(has(value, index), 'Nothing at ' + join(path) + ', or an unsupported number (exponent or too many digits)');
     value = value[index];
     recorded = has(recorded, key) ? recorded[key] : undefined;
   }
@@ -196,9 +203,9 @@ function calculate(step, rows) {
 
 export function evaluate(recipe, sources, recorded = sources) {
   const rows = new Map(), cache = new Map(), known = new Map();
-  const json = ({ text }) => {
-    if (!cache.has(text)) cache.set(text, parse(text));
-    return cache.get(text);
+  const json = source => {
+    if (!cache.has(source.text)) cache.set(source.text, parse(source));
+    return cache.get(source.text);
   };
   for (const step of recipe.steps) {
     const blocked = step.inputs?.filter(id => rows.get(id).error);

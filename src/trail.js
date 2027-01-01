@@ -2,18 +2,19 @@ import { openSync, readSync, closeSync, constants, fstatSync, lstatSync, writeFi
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { check, compare, evaluate, number, shape, validate } from './engine.js';
+import { check, compare, evaluate, number, shape, unmarked, validate } from './engine.js';
 
-const FILE = 256 * 1024, TRAIL = 8 * 1024 * 1024;
+const FILE = 256 * 1024, TRAIL = 8 * 1024 * 1024, ENCODING = 'not UTF-8 text. Save it again as UTF-8.';
 const hash = text => createHash('sha256').update(text).digest('hex');
 
-function read(path, limit) {
+function read(path, limit, name = path) {
   let fd;
   try {
-    if (!lstatSync(path).isFile()) throw Error();
+    check(lstatSync(path).isFile(), 'not a regular file');
     fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > limit) throw Error();
+    check(stat.isFile(), 'not a regular file');
+    check(stat.size <= limit, 'more than ' + limit / 1024 + ' KiB of UTF-8 text');
     const buf = Buffer.alloc(stat.size + 1);
     let size = 0;
     while (size < buf.length) {
@@ -21,26 +22,29 @@ function read(path, limit) {
       if (!n) break;
       size += n;
     }
-    if (size !== stat.size) throw Error();
+    check(size === stat.size, 'changed while it was read');
     const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf.subarray(0, size));
-    if (text.includes('\0')) throw Error();
+    check(!text.includes('\0'), ENCODING);
     return text;
-  } catch {
-    throw new Error('Expected a readable regular UTF-8 file up to ' + limit + ' bytes');
+  } catch (e) {
+    const reason = { ENOENT: 'not found', ERR_ENCODING_INVALID_ENCODED_DATA: ENCODING }[e.code] ?? e.message;
+    throw new Error('Cannot read ' + name + ': ' + reason);
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
 }
 
-function parse(text) {
+// A trail contains the sources. Its errors don't show what is in them.
+function parse(text, name, secret) {
   try {
-    return JSON.parse(text, (k, v, ctx) => {
+    return JSON.parse(unmarked(text), (k, v, ctx) => {
       const value = typeof v === 'number' ? number(ctx.source) : v;
-      if (value === undefined) throw Error();
+      if (value === undefined) throw new Error(ctx.source.slice(0, 40) + ' has an exponent or too many digits');
       return value;
     });
-  } catch {
-    throw new Error('Expected valid JSON with exact numbers and no exponents');
+  } catch (e) {
+    const reason = secret ? 'not a valid trail' : e.message.replace(/[\p{C}\p{Z}]+/gu, ' ');
+    throw new Error('Cannot read ' + name + ': ' + reason);
   }
 }
 
@@ -52,7 +56,7 @@ function load(names, dir) {
   }
   return names.map(file => {
     try {
-      const text = read(join(dir, file), FILE);
+      const text = read(join(dir, file), FILE, file);
       return { file, sha256: hash(text), text };
     } catch (e) {
       return { file, error: e.message };
@@ -86,7 +90,7 @@ function report(data, digest, current) {
 }
 
 export function record(recipePath, dir, output) {
-  const recipe = parse(read(recipePath, FILE));
+  const recipe = parse(read(recipePath, FILE), recipePath);
   const sources = load(validate(recipe), dir);
   const steps = run(recipe, sources);
   complete(steps);
@@ -107,7 +111,7 @@ export function replay(path, expected, dir) {
   const bytes = read(path, TRAIL);
   const digest = hash(bytes);
   if (expected !== undefined) check(digest === expected, 'Trail SHA-256 differs from expected value');
-  const data = parse(bytes);
+  const data = parse(bytes, path, true);
   shape(data, ['version', 'recipe', 'sources', 'steps']);
   check(data.version === 1, 'Unsupported trail version');
   const names = validate(data.recipe);
