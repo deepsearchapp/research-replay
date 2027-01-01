@@ -16,6 +16,8 @@ cd research-replay
 node src/cli.js demo
 ```
 
+To give it to your agent as a skill, run `npx skills add deepsearchapp/research-replay` in your project.
+
 The room seats 120. Four places go to the crew and 94 are booked. That leaves 22. Now save that answer, replay it without consulting the source folder and compare it with the afternoon files.
 
 ```sh
@@ -27,6 +29,9 @@ node src/cli.js compare morning.trail.json examples/afternoon
 The last command deliberately exits **2** so a job can pause for review. Look for these lines.
 
 ```text
+Changed desk.json
+    ~ /saturday/confirmed  94 → 98
+
   booked = 94 → 98  [desk.json#/saturday/confirmed] changed
   left = 22 → 18  [subtract(public, booked)] changed via booked
 * fits = true → false  [atLeast(left, 20)] changed via booked
@@ -53,6 +58,7 @@ Only the booking count changed. The notice still gives the same directions. Try 
 3. Run `node src/cli.js record recipe.json sources run.trail.json`. Choose a fresh filename on each run. Keep the printed SHA-256 separately in a trusted place.
 4. Give a reviewer the trail. Run `node src/cli.js replay run.trail.json --expect "$DIGEST"` with that saved digest. Replay checks embedded file hashes, reruns every step and checks the recorded results. Without `--expect`, someone could replace the whole trail consistently.
 5. To check another snapshot, put the same filenames in a new folder and run `node src/cli.js compare run.trail.json newer --expect "$DIGEST" --json`. Comparison leaves the trail untouched.
+6. To start from the newer files next time, run `node src/cli.js record run.trail.json newer next.trail.json --date 2026-06-01`. This records the same procedure for them. Steps with `follow` stay with their entry, and the others read the same position as before. Changed files get this capture date in `citations`. Don't record the old recipe again instead, because its pointers still name the old position of a followed entry.
 
 ## Recipe reference
 
@@ -63,8 +69,18 @@ Steps run in order. Give each a unique ID of up to 48 ASCII letters, digits, hyp
 | `file`, `pointer` | JSON Pointer, e.g. `/items/0/count`. Use `~1` for slash and `~0` for tilde. Empty selects the root. | One short string, boolean or number |
 | `file`, `pointer`, `follow` | The same, for one entry of a list. `follow` is a JSON Pointer inside the entry, e.g. `/id`, to a short text or integer that no other entry has. | The value of that entry, wherever it is when you compare |
 | `file`, `quote` | A unique whole line of text, including spaces and punctuation | Exact text and 1-based line number |
-| `op` of `add`, `subtract` or `multiply` | `inputs` with the IDs of two earlier numbers, in order | Sum, first minus second, or product |
-| `op` of `atLeast` | The ID of one earlier number in `inputs` and a number as `threshold` | Whether the value reaches the threshold |
+| `op` of `add`, `subtract` or `multiply` | `inputs` with the IDs of two earlier numbers, in order. One of them can be a number such as `40` instead | Sum, first minus second, or product |
+| `op` of `atLeast` | The same. Or one ID in `inputs` and a number as `threshold` | Whether the first number reaches the second |
+| `op` of `choose` | `inputs` with the ID of an earlier true or false, then an ID or a number for each of the two | The second input if the first is true, otherwise the third |
+
+For example, these steps calculate 40 boxes with free shipping from a certain amount. Earlier steps read `price`, `freeFrom` and `flat` from a price list.
+
+```json
+{ "id": "goods", "op": "multiply", "inputs": ["price", 40] },
+{ "id": "free", "op": "atLeast", "inputs": ["goods", "freeFrom"] },
+{ "id": "shipping", "op": "choose", "inputs": ["free", 0, "flat"] },
+{ "id": "total", "op": "add", "inputs": ["goods", "shipping"] }
+```
 
 Optional `citations` maps every filename to an `origin` (label or URL) and capture `date` (YYYY-MM-DD). These are your notes about the original files. The CLI never opens a URL. See [agent instructions](SKILL.md).
 
@@ -75,6 +91,8 @@ Add `--json` to any of the four commands for a single JSON document. Reports inc
 - **0** means success. For comparison all referenced file bytes matched.
 - **1** means bad arguments, invalid evidence at capture, a failed replay or an I/O error. Read the error from stderr.
 - **2** means comparison found changed or unavailable files. Read stdout. Even an edit outside a selected field triggers review.
+
+For each changed file, `changes` lists everything that differs, also outside the selected fields. A change has a `kind` (`changed`, `added`, `removed` or `reordered`), its `pointer` or `line`, and the values as `before` and `value`. For `removed`, that is the place in the recorded file. `entry` names the list entry that a change belongs to, wherever it is now. Texts over 200 characters are cut, and longer objects or lists are left out. After 50 changes in a file, `moreChanges` counts the rest. An empty list means that the file has the same content, written differently.
 
 Compare each step's `before` and `value`. Status is `same`, `changed`, `moved` (the same quote on another line, or the same value of an entry that changed places), `other-entry`, `same-result` (changed inputs with an equal result) or `unresolved`. An unresolved step has an `error` and no new value. Its dependents stop, while independent steps still run. The `roots` array lists changed or unavailable source step IDs in that branch.
 

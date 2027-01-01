@@ -30,6 +30,10 @@ const keys = pointer => pointer.split('/').slice(1)
   .map(part => part.replaceAll('~1', '/').replaceAll('~0', '~'));
 const join = path => path.map(key => '/' + key.replaceAll('~', '~0').replaceAll('/', '~1')).join('');
 
+const operations = new Map([
+  ['add', 2], ['subtract', 2], ['multiply', 2], ['atLeast', 2], ['choose', 3]
+]);
+
 export function validate(recipe) {
   const cited = recipe && Object.hasOwn(recipe, 'citations');
   shape(recipe, ['question', 'steps', 'answers', ...(cited ? ['citations'] : [])]);
@@ -51,14 +55,17 @@ export function validate(recipe) {
           'Invalid JSON Pointer for ' + s.id);
       } else check(label(s.quote), 'Expected a single line to quote');
     } else {
-      const compare = s.op === 'atLeast';
-      shape(s, compare ? ['id', 'op', 'inputs', 'threshold'] : ['id', 'op', 'inputs'], ' in ' + s.id);
-      check(['add', 'subtract', 'multiply', 'atLeast'].includes(s.op),
-        'Use add, subtract, multiply or atLeast in ' + s.id);
-      if (compare) check(isNumber(s.threshold), 'Expected a number as threshold');
-      check(Array.isArray(s.inputs) && s.inputs.length === (compare ? 1 : 2)
-        && s.inputs.every(x => ids.has(x)),
-      s.id + ' needs ' + (compare ? 'the ID of one earlier step' : 'the IDs of two earlier steps') + ' as inputs');
+      const fixed = s.op === 'atLeast' && Object.hasOwn(s, 'threshold');
+      shape(s, ['id', 'op', 'inputs', ...(fixed ? ['threshold'] : [])], ' in ' + s.id);
+      check(operations.has(s.op), 'Use add, subtract, multiply, atLeast or choose in ' + s.id);
+      if (fixed) check(isNumber(s.threshold), 'Expected a number as threshold');
+      const count = fixed ? 1 : operations.get(s.op);
+      const needed = fixed ? 'the ID of one earlier step' : s.op === 'choose' ?
+        'the ID of an earlier true or false, then a value for each' :
+        'the IDs of two earlier steps, or one of them and a number';
+      check(Array.isArray(s.inputs) && s.inputs.length === count && s.inputs.some(x => ids.has(x))
+        && s.inputs.every((x, i) => ids.has(x) || (isNumber(x) && !(fixed || s.op === 'choose' && !i))),
+      s.id + ' needs ' + needed + ' as inputs');
     }
     ids.add(s.id);
   }
@@ -88,9 +95,9 @@ function quote(step, text) {
   return { value: step.quote, line: index + 1 };
 }
 
-function parse({ file, text }) {
+function parse({ file, text }, convert = number) {
   try {
-    return JSON.parse(unmarked(text), (key, v, context) => typeof v === 'number' ? number(context.source) : v);
+    return JSON.parse(unmarked(text), (key, v, context) => typeof v === 'number' ? convert(context.source) : v);
   } catch (e) {
     const place = / \(line \d+ column \d+\)$/.exec(e.message)?.[0] ?? '';
     throw new Error(file + ' has invalid or too deeply nested JSON' + place);
@@ -132,17 +139,28 @@ function select(step, value, recorded) {
   return { value, ...(at === step.pointer ? {} : { at }) };
 }
 
+const nested = x => x !== null && typeof x === 'object';
+
+// The names of all entries of a list, if each one has its own.
+function unique(list, path) {
+  const names = new Set();
+  for (const entry of list) {
+    const is = name(entry, path);
+    if (is === undefined || names.has(is)) return;
+    names.add(is);
+  }
+  return names;
+}
+
 // Paths that tell the entries of a list apart in both copies. Keep those that recognize the most.
-function identifiers(before, after) {
-  const entry = x => x !== null && typeof x === 'object';
-  if (![...before, ...after].every(entry)) return [];
-  let most = 1, best = [];
+function identifiers(before, after, least = 1) {
+  if (!before.length || ![...before, ...after].every(nested)) return [];
+  let most = least, best = [];
   const paths = Object.entries(before[0]).flatMap(([key, x]) =>
-    entry(x) && !Array.isArray(x) ? Object.keys(x).map(inner => [key, inner]) : [[key]]);
+    nested(x) && !Array.isArray(x) ? Object.keys(x).map(inner => [key, inner]) : [[key]]);
   for (const path of paths.filter(path => label(join(path)))) {
-    const [old, now] = [before, after].map(list =>
-      new Set(list.map(x => name(x, path)).filter(x => x !== undefined)));
-    if (old.size < before.length || now.size < after.length) continue;
+    const [old, now] = [before, after].map(list => unique(list, path));
+    if (!old || !now) continue;
     // A number that only counts the positions says nothing about the entry.
     const [first] = old;
     if ([old, now].every(all => [...all].every((x, i) => x === first + i))) continue;
@@ -151,6 +169,81 @@ function identifiers(before, after) {
     if (shared === most) best.push(path);
   }
   return best;
+}
+
+// Equal entries have the same text, whatever the order of their fields.
+const exact = entry => JSON.stringify(entry, (key, x) => nested(x) && !Array.isArray(x) ?
+  Object.fromEntries(Object.entries(x).sort(([a], [b]) => a < b ? -1 : 1)) : x);
+
+// Gives every entry of two lists an ID. Entries with the same ID belong together.
+function match(before, after) {
+  const lists = [before, after];
+  let [by] = identifiers(before, after);
+  // Several entries that all have other names are other entries. A single one can have been renamed.
+  if (!by && lists.some(list => list.length > 1))
+    by = identifiers(before, after, 0).find(path => typeof name(before[0], path) === 'string');
+  if (by) return { by, ids: lists.map(list => list.map(x => name(x, by))) };
+  // Without names, equal entries belong together, or those at the same position if fewer of them differ.
+  const [old, now] = lists.map(list => list.map(exact));
+  const ids = [old, now].map(texts => {
+    const count = new Map();
+    return texts.map(text => {
+      count.set(text, (count.get(text) ?? 0) + 1);
+      return count.get(text) + ' ' + text;
+    });
+  });
+  const unequal = new Set(ids[0]).symmetricDifference(new Set(ids[1])).size;
+  const differ = Math.max(old.length, now.length) - old.filter((text, i) => text === now[i]).length;
+  return unequal < differ ? { ids } : {};
+}
+
+// Long texts are cut to the part where they differ. Long objects and lists are left out.
+const short = (x, from = 0) => typeof x !== 'string' || x.length <= 200 ? x :
+  (from ? '…' : '') + x.slice(from, from + 200) + (from + 200 < x.length ? '…' : '');
+const shown = (key, x, from) => nested(x) && JSON.stringify(x).length > 200 ? {} : { [key]: short(x, from) };
+
+function walk(old, now, found = [], from = [], to = [], entry = {}) {
+  const list = Array.isArray(old);
+  if (![old, now].every(nested) || list !== Array.isArray(now)) {
+    if (old === now) return found;
+    let same = 0;
+    if (typeof old === 'string' && typeof now === 'string') while (old[same] === now[same]) same++;
+    const cut = Math.max(0, same - 40);
+    found.push({ kind: 'changed', pointer: join(to), ...shown('before', old, cut), ...shown('value', now, cut), ...entry });
+    return found;
+  }
+  const places = [old, now].map(Object.keys);
+  const { by, ids = places } = list ? match(old, now) : {};
+  const own = id => by ? { entry: { by: join(by), is: id } } : entry;
+  const rest = new Map(ids[1].map((id, i) => [id, places[1][i]]));
+  const order = list ? ids[0].filter(id => rest.has(id)).map(id => Number(rest.get(id))) : [];
+  if (order.some((place, i) => place < order[i - 1])) found.push({ kind: 'reordered', pointer: join(to), ...entry });
+  ids[0].forEach((id, i) => {
+    const key = places[0][i], place = rest.get(id);
+    if (rest.delete(id)) walk(old[key], now[place], found, [...from, key], [...to, place], own(id));
+    else found.push({ kind: 'removed', pointer: join([...from, key]), ...shown('before', old[key]), ...own(id) });
+  });
+  for (const [id, key] of rest)
+    found.push({ kind: 'added', pointer: join([...to, key]), ...shown('value', now[key]), ...own(id) });
+  return found;
+}
+
+// Everything that differs between two copies of a file, for a person who has to review it.
+export function differences(...copies) {
+  if (copies[0].file.endsWith('.json')) {
+    try {
+      // A number that can't be used in a step is shown as it is written.
+      return walk(...copies.map(source => parse(source, text => number(text) ?? text)));
+    } catch {
+      // Compare the lines of a file that isn't valid JSON.
+    }
+  }
+  const [old, now] = copies.map(source => unmarked(source.text).split(/\r\n?|\n/)
+    .map((text, i) => ({ text, line: i + 1 })).filter(x => x.text.trim()));
+  return walk(...[old, now].map(lines => lines.map(x => x.text)))
+    .map(({ kind, pointer, ...values }) =>
+      ({ kind, line: (kind === 'removed' ? old : now)[pointer.slice(1)]?.line, ...values }))
+    .sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
 }
 
 // A pointer reads a position. Find the recorded entry if another one has taken its place.
@@ -188,9 +281,13 @@ function digits(x, places) {
 }
 
 function calculate(step, rows) {
-  const args = step.inputs.map(x => rows.get(x).value);
+  const args = step.inputs.map(x => typeof x === 'number' ? x : rows.get(x).value);
+  if (step.op === 'choose') {
+    check(typeof args[0] === 'boolean', 'The first input of choose must be true or false');
+    return { value: args[0] ? args[1] : args[2] };
+  }
   check(args.every(isNumber), 'Arithmetic requires numbers');
-  if (step.op === 'atLeast') return { value: args[0] >= step.threshold };
+  if (step.op === 'atLeast') return { value: args[0] >= (step.threshold ?? args[1]) };
   // Calculate with whole numbers, because 0.1 + 0.2 is not exactly 0.3 in JavaScript.
   const most = Math.max(...args.map(x => String(x).split('.')[1]?.length ?? 0));
   const [a, b] = args.map(x => digits(x, most));
@@ -208,7 +305,7 @@ export function evaluate(recipe, sources, recorded = sources) {
     return cache.get(source.text);
   };
   for (const step of recipe.steps) {
-    const blocked = step.inputs?.filter(id => rows.get(id).error);
+    const blocked = step.inputs?.filter(id => rows.get(id)?.error);
     let result, entry;
     try {
       check(!blocked?.length, 'Blocked by ' + blocked?.join(', '));
@@ -237,7 +334,7 @@ export function compare(original, current) {
     const old = original[i];
     const changed = row.value !== old.value;
     const roots = row.file ? (changed || row.entry ? [row.id] : []) :
-      [...new Set(row.inputs.flatMap(id => causes.get(id)))];
+      [...new Set(row.inputs.flatMap(id => causes.get(id) ?? []))];
     causes.set(row.id, roots);
     const status = row.error ? 'unresolved' : row.entry ? 'other-entry' : changed ? 'changed' :
       roots.length ? 'same-result' : row.line !== old.line || row.at ? 'moved' : 'same';
