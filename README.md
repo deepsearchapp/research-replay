@@ -60,11 +60,11 @@ Steps run in order. Give each a unique ID of up to 48 ASCII letters, digits, hyp
 
 | Step | Input | Result |
 | --- | --- | --- |
-| `file`, `pointer` | JSON Pointer, e.g. `/items/0/count`. Use `~1` for slash and `~0` for tilde. Empty selects the root. | One short string, boolean or safe integer |
+| `file`, `pointer` | JSON Pointer, e.g. `/items/0/count`. Use `~1` for slash and `~0` for tilde. Empty selects the root. | One short string, boolean or number |
 | `file`, `pointer`, `follow` | The same, for one entry of a list. `follow` is a JSON Pointer inside the entry, e.g. `/id`, to a short text or integer that no other entry has. | The value of that entry, wherever it is when you compare |
 | `file`, `quote` | A unique whole line of text, including spaces and punctuation | Exact text and 1-based line number |
-| `op` of `add`, `subtract` or `multiply` | `inputs` with two earlier integer IDs, in order | Sum, first minus second, or product |
-| `op` of `atLeast` | One earlier integer ID in `inputs` and an integer `threshold` | Whether the value reaches the threshold |
+| `op` of `add`, `subtract` or `multiply` | `inputs` with the IDs of two earlier numbers, in order | Sum, first minus second, or product |
+| `op` of `atLeast` | The ID of one earlier number in `inputs` and a number as `threshold` | Whether the value reaches the threshold |
 
 Optional `citations` maps every filename to an `origin` (label or URL) and capture `date` (YYYY-MM-DD). These are your notes about the original files. The CLI never opens a URL. See [agent instructions](SKILL.md).
 
@@ -92,7 +92,8 @@ In JSON, `entry` has the identifying field in `by` and `is`, the new `pointer` (
 - Replay checks the procedure you supply. It cannot establish authenticity, completeness, meaning, units or the truth of a claim. It does not record hidden model reasoning, rerun searches or execute scripts.
 - Use trusted local folders. File names are flat lowercase ASCII names with digits, underscores or hyphens and a single .json, .txt or .md extension. Start with a letter or digit. No symlinked source files. Use UTF-8 without NULs or a JSON BOM. Up to 128 steps, 16 files, 256 KiB per file or recipe and 8 MiB per trail.
 - Without `follow`, a comparison recognizes list entries by an integer or short text that is different in every entry of both copies. Lists without one are compared by position alone.
-- Use unique JSON keys (the last duplicate wins). Selected numbers must be integer literals within ±9,007,199,254,740,991. Convert money to integer minor units first. Text labels, quotes and selected strings are nonblank single lines of up to 1,024 UTF-16 units without controls or formatting characters.
+- Numbers are never rounded. Decimals such as 19.99 are read and calculated exactly, so 0.1 plus 0.2 is 0.3. They can have up to 15 digits, and more if JavaScript keeps them. Whole numbers go up to ±9,007,199,254,740,991. Anything beyond that is refused, as are exponents such as 1e3 and decimals closer to zero than 0.000001.
+- Use unique JSON keys (the last duplicate wins). Text labels, quotes and selected strings are nonblank single lines of up to 1,024 UTF-16 units without controls or formatting characters.
 
 ## Development
 

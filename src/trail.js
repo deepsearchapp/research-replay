@@ -2,7 +2,7 @@ import { openSync, readSync, closeSync, constants, fstatSync, lstatSync, writeFi
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { check, compare, evaluate, shape, validate } from './engine.js';
+import { check, compare, evaluate, number, shape, validate } from './engine.js';
 
 const FILE = 256 * 1024, TRAIL = 8 * 1024 * 1024;
 const hash = text => createHash('sha256').update(text).digest('hex');
@@ -35,11 +35,12 @@ function read(path, limit) {
 function parse(text) {
   try {
     return JSON.parse(text, (k, v, ctx) => {
-      if (typeof v === 'number' && (!Number.isSafeInteger(v) || !/^-?\d+$/.test(ctx.source))) throw Error();
-      return v === 0 ? 0 : v;
+      const value = typeof v === 'number' ? number(ctx.source) : v;
+      if (value === undefined) throw Error();
+      return value;
     });
   } catch {
-    throw new Error('Expected valid JSON with safe integer literals');
+    throw new Error('Expected valid JSON with exact numbers and no exponents');
   }
 }
 
