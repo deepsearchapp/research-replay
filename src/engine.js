@@ -31,7 +31,7 @@ const keys = pointer => pointer.split('/').slice(1)
 const join = path => path.map(key => '/' + key.replaceAll('~', '~0').replaceAll('/', '~1')).join('');
 
 const operations = new Map([
-  ['add', 2], ['subtract', 2], ['multiply', 2], ['atLeast', 2], ['choose', 3]
+  ['add', 2], ['subtract', 2], ['multiply', 2], ['divide', 2], ['atLeast', 2], ['choose', 3]
 ]);
 
 export function validate(recipe) {
@@ -55,10 +55,12 @@ export function validate(recipe) {
           'Invalid JSON Pointer for ' + s.id);
       } else check(label(s.quote), 'Expected a single line to quote');
     } else {
-      const fixed = s.op === 'atLeast' && Object.hasOwn(s, 'threshold');
-      shape(s, ['id', 'op', 'inputs', ...(fixed ? ['threshold'] : [])], ' in ' + s.id);
-      check(operations.has(s.op), 'Use add, subtract, multiply, atLeast or choose in ' + s.id);
+      const fixed = s.op === 'atLeast' && Object.hasOwn(s, 'threshold'), rounds = s.op === 'divide';
+      shape(s, ['id', 'op', 'inputs', ...(fixed ? ['threshold'] : rounds ? ['decimals'] : [])], ' in ' + s.id);
+      check(operations.has(s.op), 'Use add, subtract, multiply, divide, atLeast or choose in ' + s.id);
       if (fixed) check(isNumber(s.threshold), 'Expected a number as threshold');
+      if (rounds) check(Number.isInteger(s.decimals) && s.decimals >= 0 && s.decimals <= 10,
+        'Expected a whole number from 0 to 10 as decimals in ' + s.id);
       const count = fixed ? 1 : operations.get(s.op);
       const needed = fixed ? 'the ID of one earlier step' : s.op === 'choose' ?
         'the ID of an earlier true or false, then a value for each' :
@@ -280,6 +282,9 @@ function digits(x, places) {
   return BigInt(whole + part.padEnd(places, '0'));
 }
 
+// The whole number closest to a / b. A half goes away from zero, as in 2.5 to 3 and -2.5 to -3.
+const round = (a, b) => (2n * a + (a < 0n === b < 0n ? b : -b)) / (2n * b);
+
 function calculate(step, rows) {
   const args = step.inputs.map(x => typeof x === 'number' ? x : rows.get(x).value);
   if (step.op === 'choose') {
@@ -291,8 +296,10 @@ function calculate(step, rows) {
   // Calculate with whole numbers, because 0.1 + 0.2 is not exactly 0.3 in JavaScript.
   const most = Math.max(...args.map(x => String(x).split('.')[1]?.length ?? 0));
   const [a, b] = args.map(x => digits(x, most));
-  const result = step.op === 'add' ? a + b : step.op === 'subtract' ? a - b : a * b;
-  const places = step.op === 'multiply' ? 2 * most : most;
+  check(step.op !== 'divide' || b, 'Cannot divide by zero');
+  const result = step.op === 'add' ? a + b : step.op === 'subtract' ? a - b : step.op === 'multiply' ? a * b :
+    round(a * 10n ** BigInt(step.decimals), b);
+  const places = step.op === 'multiply' ? 2 * most : step.decimals ?? most;
   const value = Number(result + 'e-' + places);
   check(isNumber(value) && digits(value, places) === result, 'Arithmetic overflow: too many digits');
   return { value: value || 0 };

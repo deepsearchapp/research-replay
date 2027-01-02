@@ -216,6 +216,45 @@ test('steps calculate with plain numbers and choose between two values', t => {
   }
 });
 
+test('divide rounds to the decimals that the recipe names', t => {
+  const { dir, file, spec, path } = setup(t);
+  const people = (before, now) => write(file('people.json'), { before, now });
+  const ask = (...steps) => write(spec, { question: 'How much did the population grow?', answers: [steps.at(-1).id],
+    steps: [...['before', 'now'].map(id => ({ id, file: 'people.json', pointer: '/' + id })), ...steps] });
+  ask({ id: 'growth', op: 'subtract', inputs: ['now', 'before'] }, { id: 'hundredfold', op: 'multiply', inputs: ['growth', 100] },
+    { id: 'percent', op: 'divide', inputs: ['hundredfold', 'before'], decimals: 2 });
+  people(323024, 389444);
+  const original = record(spec, dir, path);
+  assert.equal(step(original, 'percent').value, 20.56);
+  assert.deepEqual(replay(path), original);
+  assert.deepEqual(recipe(path), json(spec));
+  people(329100, 389444);
+  assert.match(cli('compare', path, dir).stdout,
+    /\* percent = 20\.56 → 18\.34 {2}\[divide\(hundredfold, before\) rounded to 2 decimals\] changed via before\n/);
+  people(0, 389444);
+  assert.match(cli('compare', path, dir).stdout, /\* percent = 20\.56 → \? Cannot divide by zero /);
+  for (const [before, now, decimals, value] of [
+    [2, 5, 0, 3], [2, -5, 0, -3], [-2, 5, 0, -3], [-2, -5, 0, 3], [3, 1, 4, 0.3333], [3, 2, 4, 0.6667], [4, 1, 10, 0.25],
+    [1, 1.005, 2, 1.01], [1.005, 1, 2, 1], [0.3, 0.1, 10, 0.3333333333], [1000, -1, 2, 0], [7, 0, 2, 0]
+  ]) {
+    people(before, now);
+    ask({ id: 'x', op: 'divide', inputs: ['now', 'before'], decimals });
+    assert.equal(step(record(spec, dir), 'x').value, value, [now, before, decimals].join(' '));
+  }
+  people(7, 9007199254740991);
+  for (const [extra, error] of [
+    [{ inputs: ['now', 'before'] }, /^Expected exactly these fields in x: id, op, inputs, decimals$/],
+    [{ op: 'multiply', inputs: ['now', 'before'], decimals: 2 }, /^Expected exactly these fields in x: id, op, inputs$/],
+    ...[1.5, -1, 11, '2'].map(decimals => [{ inputs: ['now', 'before'], decimals }, /^Expected a whole number from 0 to 10 as decimals in x$/]),
+    [{ inputs: [1, 3], decimals: 2 }, /two earlier steps, or one of them and a number as inputs/],
+    [{ inputs: ['now', 0], decimals: 2 }, /^x: Cannot divide by zero$/],
+    [{ inputs: ['now', 'before'], decimals: 10 }, /^x: Arithmetic overflow: too many digits$/]
+  ]) {
+    ask({ id: 'x', op: 'divide', ...extra });
+    assert.throws(() => record(spec, dir), { message: error });
+  }
+});
+
 test('a trail records the same procedure for newer files', t => {
   const { dir, file, spec, path } = setup(t), next = path + '.next', date = '2026-06-01';
   const citation = { origin: 'Fictional outage map', date: '2026-05-01' };

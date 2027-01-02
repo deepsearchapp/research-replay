@@ -38,7 +38,8 @@ function render(report) {
   if (report.review) lines.push('');
   for (const s of report.steps) {
     const location = s.file ? s.file + (s.line ? ':' + s.line : '#' + (s.at ?? s.pointer ?? '')) :
-      s.op + '(' + [...s.inputs, s.threshold ?? []].flat().join(', ') + ')';
+      s.op + '(' + [...s.inputs, s.threshold ?? []].flat().join(', ') + ')' +
+      (s.op === 'divide' ? ' rounded to ' + s.decimals + (s.decimals === 1 ? ' decimal' : ' decimals') : '');
     const prefix = report.answers.includes(s.id) ? '* ' : '  ';
     const before = s.status && s.status !== 'same' ? JSON.stringify(s.before) + ' → ' : '';
     const value = s.error ? '?' + ' ' + s.error : JSON.stringify(s.value);
