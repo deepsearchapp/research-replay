@@ -56,7 +56,7 @@ Only the booking count changed. The notice still gives the same directions. Try 
 ```
 
 3. Run `node src/cli.js record recipe.json sources run.trail.json`. Choose a fresh filename on each run. Keep the printed SHA-256 separately in a trusted place.
-4. Give a reviewer the trail. Run `node src/cli.js replay run.trail.json --expect "$DIGEST"` with that saved digest. Replay checks embedded file hashes, reruns every step and checks the recorded results. Without `--expect`, someone could replace the whole trail consistently.
+4. Give a reviewer the trail. If they don't have this tool, add its `src` folder and `package.json`, which are all it needs besides Node.js. Run `node src/cli.js replay run.trail.json --expect "$DIGEST"` with that saved digest. Replay checks embedded file hashes, reruns every step and checks the recorded results. Without `--expect`, someone could replace the whole trail consistently.
 5. To check another snapshot, put the same filenames in a new folder and run `node src/cli.js compare run.trail.json newer --expect "$DIGEST" --json`. Comparison leaves the trail untouched.
 6. To start from the newer files next time, run `node src/cli.js record run.trail.json newer next.trail.json --date 2026-06-01`. This records the same procedure for them. Steps with `follow` stay with their entry, and the others read the same position as before. Changed files get this capture date in `citations`. Don't record the old recipe again instead, because its pointers still name the old position of a followed entry.
 7. To change the procedure, for example to add a minimum order that a supplier has introduced, run `node src/cli.js recipe run.trail.json newer --date 2026-06-01 > next.json`. It prints the recipe of the trail with pointers and dates that fit the newer files. Edit it and record it as a new trail. Without the folder you get the recipe as it was recorded.
@@ -71,7 +71,8 @@ Steps run in order. Give each a unique ID of up to 48 ASCII letters, digits, hyp
 | `file`, `pointer`, `follow` | The same, for one entry of a list. `follow` is a JSON Pointer inside the entry, e.g. `/id`, to a short text or integer that no other entry has. | The value of that entry, wherever it is when you compare |
 | `file`, `quote` | A unique whole line of text, including spaces and punctuation | Exact text and 1-based line number |
 | `op` of `add`, `subtract` or `multiply` | `inputs` with the IDs of two earlier numbers, in order. One of them can be a number such as `40` instead | Sum, first minus second, or product |
-| `op` of `atLeast` | The same. Or one ID in `inputs` and a number as `threshold` | Whether the first number reaches the second |
+| `op` of `divide` | The same, and a whole number from 0 to 10 as `decimals` | First divided by second, rounded to that many decimals. A half is rounded up, or down for a negative number |
+| `op` of `atLeast` | `inputs` as for `add`. Or one ID in `inputs` and a number as `threshold` | Whether the first number reaches the second |
 | `op` of `choose` | `inputs` with the ID of an earlier true or false, then an ID or a number for each of the two | The second input if the first is true, otherwise the third |
 
 For example, these steps calculate 40 boxes with free shipping from a certain amount. Earlier steps read `price`, `freeFrom` and `flat` from a price list.
@@ -82,6 +83,16 @@ For example, these steps calculate 40 boxes with free shipping from a certain am
 { "id": "shipping", "op": "choose", "inputs": ["free", 0, "flat"] },
 { "id": "total", "op": "add", "inputs": ["goods", "shipping"] }
 ```
+
+These calculate by how many percent a number has grown, for example 20.6.
+
+```json
+{ "id": "growth", "op": "subtract", "inputs": ["now", "before"] },
+{ "id": "hundredfold", "op": "multiply", "inputs": ["growth", 100] },
+{ "id": "percent", "op": "divide", "inputs": ["hundredfold", "before"], "decimals": 1 }
+```
+
+Later steps calculate with the rounded number. To check whether the growth is at least 20 percent, compare `hundredfold` with 20 times `before` instead.
 
 Optional `citations` maps every filename to an `origin` (label or URL) and capture `date` (YYYY-MM-DD). These are your notes about the original files. The CLI never opens a URL. See [agent instructions](SKILL.md).
 
@@ -111,7 +122,7 @@ In JSON, `entry` has the identifying field in `by` and `is`, the new `pointer` (
 - Replay checks the procedure you supply. It cannot establish authenticity, completeness, meaning, units or the truth of a claim. It does not record hidden model reasoning, rerun searches or execute scripts.
 - Use trusted local folders. File names are flat lowercase ASCII names with digits, underscores or hyphens and a single .json, .txt or .md extension. Start with a letter or digit. No symlinked source files. Use UTF-8 without NULs. Up to 128 steps, 16 files, 256 KiB per file or recipe and 8 MiB per trail.
 - Without `follow`, a comparison recognizes list entries by an integer or short text that is different in every entry of both copies. Lists without one are compared by position alone.
-- Numbers are never rounded. Decimals such as 19.99 are read and calculated exactly, so 0.1 plus 0.2 is 0.3. They can have up to 15 digits, and more if JavaScript keeps them. Whole numbers go up to ±9,007,199,254,740,991. Anything beyond that is refused, as are exponents such as 1e3 and decimals closer to zero than 0.000001.
+- Only `divide` rounds. Decimals such as 19.99 are read and calculated exactly, so 0.1 plus 0.2 is 0.3. They can have up to 15 digits, and more if JavaScript keeps them. Whole numbers go up to ±9,007,199,254,740,991. Anything beyond that is refused, as are exponents such as 1e3 and decimals closer to zero than 0.000001.
 - Use unique JSON keys (the last duplicate wins). Text labels, quotes and selected strings are nonblank single lines of up to 1,024 UTF-16 units without controls or formatting characters.
 
 ## Development
